@@ -119,18 +119,26 @@ runtime states, chosen once and stored in NVS:
 - **config** — nothing configured yet: the limb hosts its own WPA2 AP
   `esp32-limb-XXXX` and a dashboard at `http://192.168.4.1/` (DNS-spoofed
   captive portal) where a phone picks **Serial** or **WiFi (HTTP)** and enters
-  the network. This is the only state that hosts a network.
+  the network. This is the only state that hosts a network. The page is one
+  in-flash HTML literal styled with the macOS client's own tokens (light
+  surfaces, one amethyst, serif title), so the limb's config surface and the
+  app read as one product.
 - **serial** — USB NDJSON only, radio off.
-- **http** — station mode (`WIFI_STA`): the limb joins the network and serves
-  GET/POST on `/`. USB stays live in every state.
+- **http** — AP **and** station at once (`WIFI_AP_STA`): the limb keeps the
+  same AP up while it joins the network. Credentials apply **live** (no
+  reboot), so the phone that submitted them is never dropped; `/` is the JSON
+  API for the joined network, `/config` is the dashboard, and USB stays live in
+  every state.
 
-The AP is **configuration-only**, so runtime never depends on it and the host
-keeps its own uplink (the LLM API call does not travel through the limb). If a
-configured network cannot be joined, the AP reopens after 25 s so a wrong
-password or a hidden SSID is fixed from a phone instead of a reflash. The
-dashboard's `/api/state`, `/api/scan` and `/api/mode` are served only while the
-AP is up (`403` otherwise); on the runtime LAN the surface stays `/` +
-`LIMB_TOKEN`.
+The AP is the management path while the limb is on a network: runtime is
+station mode, so the host keeps its own uplink (the LLM API call does not travel
+through the limb). The config routes (`/config`, `/api/state|scan|mode`) answer
+only clients on the softAP subnet (`192.168.4.0/24`), so a client on the joined
+LAN cannot reconfigure the limb; on that LAN the surface stays `/` +
+`LIMB_TOKEN`. NAPT is enabled, so AP clients can route through the joined
+network — but one radio is shared: the AP follows the station's channel, a
+client may re-associate once when the limb joins a network on another channel,
+and both sides share airtime. Management path, not a dedicated repeater.
 
 The GPIO table is **per chip**: the classic ESP32 keeps the 23-pin surface
 (2–5, 12–19, 21–23, 25–27, 32–36, 39), while ESP32-S3/S2 exclude GPIO 26–37 —
@@ -144,7 +152,8 @@ reports millivolts, and only for pins that are not driven — an ADC read retune
 the pad, which would drop an output or PWM.
 
 Credentials live in **NVS**, set without a recompile — the dashboard page, or
-over USB: `{"cmd":"wifi","ssid":"…","pass":"…"}` saves and reboots into http,
+over USB: `{"cmd":"wifi","ssid":"…","pass":"…"}` saves and joins **live** when
+the AP is up (it reboots only from serial mode, where no AP exists to keep),
 `{"cmd":"serial"}` drops to USB-only, `{"cmd":"forget"}` clears everything and
 reboots into the config AP. There are no compile-time credentials. The limb takes
 `esp32-limb` as its DHCP hostname and answers on `esp32-limb.local` (mDNS),

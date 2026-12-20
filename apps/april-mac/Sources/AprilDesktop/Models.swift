@@ -1,47 +1,104 @@
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
 
 // MARK: - Navigation
 
-enum TopDockTab: String, CaseIterable, Identifiable, Sendable {
-    case home, body, learning, workflows, tools, memory, code
+enum AppSection: String, CaseIterable, Identifiable, Sendable {
+    case task, dashboard, learning, code, model
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .home: "Home"
-        case .body: "Body"
+        case .task: "New task"
+        case .dashboard: "Dashboard"
         case .learning: "Learning"
-        case .workflows: "Workflows"
-        case .tools: "Tools & MCP"
-        case .memory: "Memory & Persona"
         case .code: "Code"
-        }
-    }
-
-    var shortTitle: String {
-        switch self {
-        case .tools: "Tools"
-        case .memory: "Memory"
-        default: title
+        case .model: "3D"
         }
     }
 
     var icon: String {
         switch self {
-        case .home: "house"
-        case .body: "cpu"
+        case .task: "square.and.pencil"
+        case .dashboard: "square.grid.2x2"
         case .learning: "brain.head.profile"
-        case .workflows: "arrow.triangle.branch"
-        case .tools: "wrench.and.screwdriver"
-        case .memory: "memorychip"
         case .code: "chevron.left.forwardslash.chevron.right"
+        case .model: "cube"
         }
     }
 
     var shortcut: String { String((Self.allCases.firstIndex(of: self) ?? 0) + 1) }
+}
+
+enum SettingsGroup: String, CaseIterable, Identifiable, Sendable {
+    case basics, capabilities, data
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .basics: "Basics"
+        case .capabilities: "Agent capabilities"
+        case .data: "Data and statistics"
+        }
+    }
+}
+
+enum SettingsPage: String, CaseIterable, Identifiable, Sendable {
+    case general, appearance, model, shortcuts
+    case memory, body, subagents, plugins, mcp, skills, commands, hooks
+    case usage, archive
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: "General"
+        case .appearance: "Appearance"
+        case .model: "Model settings"
+        case .shortcuts: "Keyboard shortcuts"
+        case .memory: "Memory & Persona"
+        case .body: "Body"
+        case .subagents: "Subagents"
+        case .plugins: "Plugins"
+        case .mcp: "MCP servers"
+        case .skills: "Skills"
+        case .commands: "Commands"
+        case .hooks: "Hooks"
+        case .usage: "Usage stats"
+        case .archive: "Archive management"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .general: "slider.horizontal.3"
+        case .appearance: "circle.lefthalf.filled"
+        case .model: "cpu"
+        case .shortcuts: "keyboard"
+        case .memory: "brain.head.profile"
+        case .body: "cpu"
+        case .subagents: "person.2"
+        case .plugins: "puzzlepiece.extension"
+        case .mcp: "server.rack"
+        case .skills: "book.closed"
+        case .commands: "terminal"
+        case .hooks: "arrow.triangle.branch"
+        case .usage: "chart.bar"
+        case .archive: "archivebox"
+        }
+    }
+
+    var group: SettingsGroup {
+        switch self {
+        case .general, .appearance, .model, .shortcuts: .basics
+        case .memory, .body, .subagents, .plugins, .mcp, .skills, .commands, .hooks: .capabilities
+        case .usage, .archive: .data
+        }
+    }
 }
 
 enum RuntimeMode: String, Sendable {
@@ -71,6 +128,10 @@ struct ChatMessage: Identifiable, Sendable {
     var artifacts: [ArtifactItem] = []
     /// What the runtime is doing right now; empty when idle.
     var phase = ""
+    /// The current step's thinking, live from the runtime; cleared when it settles.
+    var thinking = ""
+    var thinkingSeconds: Double = 0
+    var thinkingActive = false
     /// The real steps this turn took, oldest first.
     var steps: [TurnStep] = []
     var attachments: [Attachment] = []
@@ -82,6 +143,9 @@ struct TurnStep: Identifiable, Sendable {
     var id = UUID()
     var title: String
     var detail = ""
+    /// The model's thinking for this step, once the step closed.
+    var thinking = ""
+    var thoughtSeconds: Double = 0
     var date = Date()
 }
 
@@ -103,10 +167,40 @@ enum TurnPhase {
         case "extract":
             return "Saving \(meta["messages"] as? Int ?? 0) messages to memory"
         case "learn":
-            return "Learning · \(meta["target"] as? String ?? "engine")"
+            let stage = meta["stage"] as? String
+            let target = meta["target"] as? String ?? "engine"
+            return stage.map { "Learning \(target) · \($0)" } ?? "Learning · \(target)"
         default:
             return payload["status"] as? String ?? "working"
         }
+    }
+}
+
+// MARK: - Learning progress
+
+enum LearningStage: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case propose, validate, evaluate, commit
+
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+}
+
+/// Live state for the dock learning indicator. Driven by the runtime's
+/// `status: learn` events; no invented stages.
+struct LearningActivity: Equatable, Sendable {
+    var target: String
+    var stage: LearningStage?
+    var step: Int
+    var total: Int
+    var active: Bool
+    var completed: Set<LearningStage>
+
+    /// Current stage position as a percentage: each started stage counts.
+    var percent: Int {
+        let done = completed.count
+        let current = stage == nil ? 0 : 1
+        let reached = min(done + current, LearningStage.allCases.count)
+        return Int((Double(reached) / Double(LearningStage.allCases.count) * 100).rounded())
     }
 }
 
@@ -256,6 +350,8 @@ struct ToolItem: Identifiable, Hashable, Sendable {
     var id: String { name }
     var name: String
     var description: String
+    var source: String = "builtin"
+    var enabled: Bool = true
 }
 
 struct SkillItem: Identifiable, Hashable, Sendable {
@@ -263,6 +359,7 @@ struct SkillItem: Identifiable, Hashable, Sendable {
     var name: String
     var description: String
     var scope: String
+    var enabled: Bool = true
 }
 
 // MARK: - Memory & persona
@@ -337,12 +434,60 @@ struct WorkspaceFile: Identifiable, Sendable {
     var children: [WorkspaceFile] = []
 }
 
+/// One text prompt at a time in the Code tab.
+enum CodePromptKind: String, Sendable {
+    case newFile, newFolder, rename
+}
+
+/// An in-app file clipboard: cut moves, copy duplicates, paste lands in
+/// `codeFolder`.
+struct FileClipboard: Sendable {
+    var path: String
+    var cut: Bool
+}
+
+struct CodeMessage: Identifiable, Sendable {
+    enum Role: Sendable { case user, assistant }
+    var id = UUID()
+    var role: Role
+    var text: String
+}
+
 // MARK: - Runtime telemetry
 
+/// The live log's filter groups. The label is the row's category tag.
+enum LogCategory: String, CaseIterable, Identifiable, Sendable {
+    case tools, runtime, errors, body, learning, system
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .tools: "Tools"
+        case .runtime: "Runtime"
+        case .errors: "Errors"
+        case .body: "Body"
+        case .learning: "Learning"
+        case .system: "Logs"
+        }
+    }
+}
+
+/// The live log's two scopes: the chat you are in, or events with no chat.
+enum LogScope: Hashable {
+    case chat, app
+}
+
+/// One row in the live log. `subject` is what makes two consecutive rows "the
+/// same thing" when the panel folds them; `serverId` dedupes replayed history.
 struct RunEvent: Identifiable, Sendable {
     var id = UUID()
     var type: String
     var message: String
+    var category: LogCategory = .runtime
+    var subject = ""
+    var sessionId: String?
+    var serverId: String?
     var date = Date()
 }
 
@@ -356,6 +501,32 @@ struct UsageInfo: Sendable {
     static let zero = UsageInfo()
 }
 
+/// One pending `question` tool call, waiting for an answer.
+struct RuntimeQuestion: Identifiable, Sendable {
+    struct Option: Identifiable, Sendable {
+        var id: String { label }
+        let label: String
+        let description: String
+    }
+
+    let id: String
+    let header: String
+    let question: String
+    let options: [Option]
+    let multiple: Bool
+}
+
+/// What `/api/browser/status` reports for the viewer window.
+struct BrowserStatus: Sendable {
+    var available = false
+    var open = false
+    var url = ""
+    var title = ""
+    var width = 1200
+    var height = 780
+    var lastAction = ""
+}
+
 // MARK: - Palette
 
 enum PaletteFilter: String, CaseIterable, Identifiable, Sendable {
@@ -363,14 +534,13 @@ enum PaletteFilter: String, CaseIterable, Identifiable, Sendable {
     case sessions = "Sessions"
     case devices = "Devices"
     case lessons = "Lessons"
-    case workflows = "Workflows"
     case code = "Code"
 
     var id: String { rawValue }
 }
 
 enum PaletteKind: Sendable {
-    case tab, session, tool, skill, lesson, device, workflow, file
+    case tab, session, tool, skill, lesson, device, file
 }
 
 struct PaletteItem: Identifiable, Sendable {
@@ -392,17 +562,6 @@ enum LearningPane: Hashable, Sendable {
     case lesson(UUID)
 }
 
-enum WorkflowPane: Hashable, Sendable {
-    case intake
-    case pipeline(UUID)
-}
-
-enum ToolPane: Hashable, Sendable {
-    case tool(String)
-    case skill(String)
-    case server(String)
-}
-
 enum MemoryPane: Hashable, Sendable {
     case profile
     case pattern(Int)
@@ -416,23 +575,46 @@ final class AppState {
     static let shared = AppState()
 
     // shell
-    var tab: TopDockTab = .home {
+    var tab: AppSection = .task {
         didSet { pushHistory(tab) }
     }
     var sidebarVisible = true
     var themeMode: ThemeMode = .dark
     var paletteOpen = false
     var logsOpen = false
-    var configOpen = false
+    var settingsOpen = false
+    var settingsPage: SettingsPage = .general
     var mcpAddOpen = false
+    var limbRegisterOpen = false
     var selectedArtifact: ArtifactItem?
+    /// Set by a `question.request` event; the sheet answers it out of band.
+    var pendingQuestion: RuntimeQuestion?
+    /// The in-app viewer for the Playwright browser.
+    @ObservationIgnored
+    let browserWindow = BrowserWindowController()
+
+    func openBrowserWindow() {
+        browserWindow.show(app: self)
+    }
 
     // runtime
     var runtime: RuntimeMode = .probing
     var endpoint = "127.0.0.1:8000"
-    var workspaceLabel = UserDefaults.standard.string(forKey: "april.workspace") ?? "APRIL_AGENT" {
-        didSet { UserDefaults.standard.set(workspaceLabel, forKey: "april.workspace") }
+    var workspacePath = UserDefaults.standard.string(forKey: "april.workspacePath") ?? "" {
+        didSet { UserDefaults.standard.set(workspacePath, forKey: "april.workspacePath") }
     }
+    /// Newest first, capped at five. Disconnect leaves the entry here for a
+    /// one-click remount.
+    var recentWorkspaces = UserDefaults.standard.stringArray(forKey: "april.workspaceRecents") ?? [] {
+        didSet { UserDefaults.standard.set(recentWorkspaces, forKey: "april.workspaceRecents") }
+    }
+    /// The mounted folder's display name; empty when nothing is mounted.
+    var workspaceLabel: String {
+        workspacePath.isEmpty ? "" : (workspacePath as NSString).lastPathComponent
+    }
+    /// A failed mount has to be visible here: `lastError` is write-only in this
+    /// client, so it would swallow a folder that moved.
+    var workspaceNotice: String?
     var sessionID = "default"
     /// `default` sends no reasoning field; everything else is a level the
     /// configured model actually advertises (`/api/intelligence`).
@@ -485,13 +667,37 @@ final class AppState {
     var unread: Set<String> = []
     var archived: Set<String> = []
 
-    // rail selections: the context sidebar and each tab's detail share these
+    // rail selections: each section's rail and detail share these
     var bodyPane: String?
     var learningPane: LearningPane? = .chats
-    var workflowPane: WorkflowPane?
-    var toolPane: ToolPane?
+    var learningActivity: LearningActivity?
     var memoryPane: MemoryPane? = .profile
-    var codePane = "firmware/node_arm/main.cpp"
+    var codePane = ""
+    /// Folder that New File / Paste target; nil falls back to the open file's
+    /// parent (or the workspace root).
+    var codeFolder: String?
+    /// Unsaved editor text per path. Keeping drafts per file means switching
+    /// files never loses edits and never needs a blocking "discard?" prompt.
+    var codeDrafts: [String: String] = [:]
+    var codeDirty: Set<String> = []
+    var codeSelection = NSRange(location: 0, length: 0)
+    /// Editor text size; ⌘= / ⌘- in the Code menu reach 200% (14 → 28).
+    var codeFontSize = UserDefaults.standard.double(forKey: "april.codeFontSize") > 0
+        ? UserDefaults.standard.double(forKey: "april.codeFontSize")
+        : 14
+    var fileClipboard: FileClipboard?
+    /// Last save/file-operation result; shown in the Code status bar and announced.
+    var codeNotice: String?
+    /// One text prompt at a time: new file, new folder, or rename.
+    var codePrompt: CodePromptKind?
+    var codePromptTarget = ""
+    var codePromptText = ""
+    var codeDeleteTarget: String?
+    // AI assistant drawer
+    var codeAssistantOpen = false
+    var codeAssistant: [CodeMessage] = []
+    var codeAssistantBusy = false
+    var codeAssistantError: String?
 
     // data
     var devices: [ESP32DeviceNode] = []
@@ -501,7 +707,13 @@ final class AppState {
     var serialPorts: [String] = []
     var deviceEvents: [RunEvent] = []
     /// Every runtime event, oldest first; the live-log sidebar renders this.
-    var logs: [RunEvent] = []
+    /// The bus, bucketed by the chat that emitted it. Events with no chat
+    /// (startup, reflection/workflow intake, dashboard reads) live in `appLogs`.
+    var logsBySession: [String: [RunEvent]] = [:]
+    var appLogs: [RunEvent] = []
+
+    /// The open chat's log. The panel's App view reads `appLogs` directly.
+    var logs: [RunEvent] { logsBySession[sessionID] ?? [] }
     var lessons: [LessonItem] = []
     var workflows: [AIWorkflow] = []
     var patterns: [MemoryPattern] = []
@@ -512,7 +724,7 @@ final class AppState {
     var skills: [SkillItem] = []
     var ocean = MockData.aprilOcean
     var profiles: [OceanProfile] = MockData.profiles
-    var files: [WorkspaceFile] = MockData.workspaceTree
+    var files: [WorkspaceFile] = []
     var diffs: [DiffFile] = MockData.diffs
     var codeComments: [String: [String]] = [:]
 
@@ -521,7 +733,7 @@ final class AppState {
     private var demoTranscripts: [String: [ChatMessage]] = [:]
     private var streamTask: Task<Void, Never>?
     private var hasBooted = false
-    private var history: [TopDockTab] = [.home]
+    private var history: [AppSection] = [.task]
     private var historyIndex = 0
     private var pushingHistory = false
     /// Titles renamed locally; the runtime has no rename route, so these live in
@@ -536,6 +748,9 @@ final class AppState {
         unread = Self.loadSet("april.unread")
         archived = Self.loadSet("april.archived")
         titleOverrides = UserDefaults.standard.dictionary(forKey: "april.titles") as? [String: String] ?? [:]
+        // The old key held only a folder name, which cannot resolve to a path —
+        // it made a workspace look mounted before one was ever picked.
+        UserDefaults.standard.removeObject(forKey: "april.workspace")
         applyTheme()
     }
 
@@ -546,11 +761,14 @@ final class AppState {
         hasBooted = true
         if await client.probe() {
             runtime = .live
-            await loadLive()
+            await loadLive(restoreTranscript: false)
+            await newSession()
         } else {
             runtime = .demo
             loadDemo()
+            await newSession()
         }
+        reloadWorkspace()
     }
 
     func reconnect() async {
@@ -564,6 +782,7 @@ final class AppState {
             loadDemo()
             lastError = "No runtime on \(endpoint). Showing demo data; start the API with the command in Settings."
         }
+        reloadWorkspace()
     }
 
     func saveLLM(provider: String, baseURL: String, model: String, apiKey: String) async -> String? {
@@ -578,20 +797,27 @@ final class AppState {
             }
             return nil
         } catch {
-            return "Could not save the provider: \(error.localizedDescription)"
+            return "Could not save the provider. Check the base URL and API key, then try again. (\(error.localizedDescription))"
         }
     }
 
-    private func loadLive() async {
+    private func loadLive(restoreTranscript: Bool = true) async {
         lastError = nil
+        pendingQuestion = nil
         devices = []
         deviceEvents = []
-        logs = []
+        logsBySession = [:]
+        appLogs = []
         lessons = []
         workflows = []
         files = []
         diffs = []
         learnTargets = []
+        // Attach before the fetch chain: one failing side route must not leave
+        // the live log dead for the rest of the session.
+        client.startEventStream { [weak self] message in
+            self?.handleRuntimeEvent(message)
+        }
         do {
             sessions = try await client.fetchSessions().map { row in
                 ChatSession(
@@ -603,10 +829,17 @@ final class AppState {
                     archived: row.archived
                 )
             }
-            let current = try await client.fetchCurrentSession()
-            sessionID = current.id
-            activeSessionID = current.id
-            messages = current.messages
+            if restoreTranscript {
+                let current = try await client.fetchCurrentSession()
+                sessionID = current.id
+                activeSessionID = current.id
+                messages = current.messages
+            } else {
+                // Launch opens a new task; the transcript is not restored.
+                sessionID = "default"
+                activeSessionID = nil
+                messages = []
+            }
             usage = try await client.fetchUsage()
             tools = try await client.fetchTools()
             skills = try await client.fetchSkills().skills
@@ -617,12 +850,15 @@ final class AppState {
             if let learning = try? await client.fetchLearningSettings() {
                 passiveLearning = learning.passiveLearning
             }
-            client.startEventStream { [weak self] message in
-                self?.handleRuntimeEvent(message)
+            // The event stream does not replay history, so a question that
+            // arrived before this launch is recovered here.
+            if let pending = try? await client.fetchQuestion() {
+                pendingQuestion = pending
             }
         } catch {
             lastError = "Runtime connected, but a route failed: \(error.localizedDescription)"
         }
+        await seedLog(sessionID: sessionID)
         await refreshLimbs()
         // Provider metadata, not the boot path: a dead or slow endpoint costs
         // the first paint nothing.
@@ -631,6 +867,48 @@ final class AppState {
                 applyIntelligence(modes)
             }
         }
+    }
+
+    /// Send the sheet's answer to the waiting tool call.
+    func answerQuestion(_ answer: String) {
+        guard let question = pendingQuestion else { return }
+        pendingQuestion = nil
+        Task {
+            do {
+                try await client.answerQuestion(id: question.id, answer: answer)
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
+    /// Fills one chat's log from the runtime's replay ring. Called when a chat
+    /// opens or is restored; events the live stream already delivered are
+    /// deduped by server id.
+    private func seedLog(sessionID: String) async {
+        guard !sessionID.isEmpty, sessionID != "default" else { return }
+        guard let history = try? await client.fetchEventHistory(
+            limit: 200,
+            sessionID: sessionID
+        ) else { return }
+        let existing = logsBySession[sessionID] ?? []
+        let known = Set(existing.compactMap(\.serverId))
+        let older = history.compactMap { row in
+            Self.logEntry(
+                type: row.type,
+                payload: row.payload,
+                serverId: row.id,
+                sessionId: row.sessionId,
+                date: row.date
+            )
+        }.filter { entry in
+            guard let id = entry.serverId else { return false }
+            return !known.contains(id)
+        }
+        guard !older.isEmpty else { return }
+        var rows = older + existing
+        if rows.count > 200 { rows.removeFirst(rows.count - 200) }
+        logsBySession[sessionID] = rows
     }
 
     private func loadDemo() {
@@ -647,16 +925,17 @@ final class AppState {
         sessionID = activeSessionID ?? "demo"
         devices = MockData.devices
         deviceEvents = MockData.deviceEvents
-        logs = MockData.deviceEvents
+        logsBySession = [:]
+        appLogs = MockData.deviceEvents
         lessons = MockData.lessons
         workflows = MockData.workflows
         patterns = MockData.patterns
         mcpServers = MockData.mcpServers
-        tools = MockData.tools
+        tools = []
         skills = MockData.skills
         ocean = MockData.aprilOcean
-        files = MockData.workspaceTree
-        diffs = MockData.diffs
+        files = []
+        diffs = []
         learnTargets = ["memory", "device"]
         usage = UsageInfo(prompt: 18420, completion: 6210, total: 24630, calls: 14, cost: 0.0)
     }
@@ -673,6 +952,14 @@ final class AppState {
         } catch {
             limbsWired = false
             lastError = "Could not read the body: \(error.localizedDescription)"
+        }
+    }
+
+    /// Re-read the runtime's tool catalog; the list is server-owned.
+    func refreshTools() async {
+        guard runtime.isLive else { return }
+        if let list = try? await client.fetchTools() {
+            tools = list
         }
     }
 
@@ -782,6 +1069,8 @@ final class AppState {
     // MARK: Sessions
 
     func newSession() async {
+        defer { select(.task) }
+        settingsOpen = false
         if runtime.isLive {
             do {
                 let id = try await client.newSession()
@@ -792,7 +1081,7 @@ final class AppState {
                     ChatSession(id: $0.id, title: $0.title ?? "Session \($0.id.prefix(8))", date: $0.date, messageCount: $0.messageCount, pinned: $0.pinned, archived: $0.archived)
                 }
             } catch {
-                lastError = "Could not create a session: \(error.localizedDescription)"
+                lastError = "Could not start a new task: \(error.localizedDescription)"
             }
             return
         }
@@ -804,8 +1093,22 @@ final class AppState {
         // No history row until the first message; `submit` inserts it.
     }
 
+    /// Sidebar/menu New task: no-op on an already-empty task, and never clears
+    /// a turn that is still streaming.
+    func newTask() async {
+        guard !isStreaming else { return }
+        if tab == .task, messages.isEmpty {
+            settingsOpen = false
+            return
+        }
+        await newSession()
+    }
+
     func restoreSession(_ session: ChatSession) async {
-        if activeSessionID == session.id { return }
+        if activeSessionID == session.id {
+            select(.task)
+            return
+        }
         unread.remove(session.id)
         Self.saveSet(unread, "april.unread")
         if runtime.isLive {
@@ -815,7 +1118,9 @@ final class AppState {
                 sessionID = session.id
                 activeSessionID = session.id
                 messages = current.messages
+                await seedLog(sessionID: session.id)
                 usage = try await client.fetchUsage()
+                select(.task)
             } catch {
                 lastError = "Could not restore \(session.id): \(error.localizedDescription)"
             }
@@ -827,6 +1132,7 @@ final class AppState {
         activeSessionID = session.id
         sessionID = session.id
         messages = demoTranscripts[session.id] ?? []
+        select(.task)
     }
 
     /// Live mode writes through to the runtime; demo mode keeps its local view.
@@ -898,6 +1204,7 @@ final class AppState {
         }
         sessions.removeAll { $0.id == session.id }
         demoTranscripts[session.id] = nil
+        logsBySession[session.id] = nil
         pinned.remove(session.id)
         unread.remove(session.id)
         archived.remove(session.id)
@@ -915,25 +1222,106 @@ final class AppState {
 
     // MARK: Learning intake
 
+    /// Starts the engine-path animation before the first SSE event arrives.
+    func beginLearning(_ target: String) {
+        learningActivity = LearningActivity(
+            target: target,
+            stage: nil,
+            step: 0,
+            total: 1,
+            active: true,
+            completed: []
+        )
+    }
+
+    /// Clears a judging-only activity when the request ends without an engine
+    /// pass (rejected, unavailable, or an error). A started engine keeps its
+    /// state until its own `done` event.
+    func endLearningRequest() {
+        guard let activity = learningActivity, activity.active, activity.stage == nil else { return }
+        learningActivity = nil
+    }
+
+    private func noteLearning(_ metadata: [String: Any]) {
+        let target = metadata["target"] as? String ?? learningActivity?.target ?? "engine"
+        let stageRaw = metadata["stage"] as? String
+        let index = metadata["index"] as? Int ?? 0
+        let total = max(metadata["k"] as? Int ?? 1, 1)
+
+        var activity = learningActivity ?? LearningActivity(
+            target: target,
+            stage: nil,
+            step: 0,
+            total: total,
+            active: true,
+            completed: []
+        )
+        if activity.target != target {
+            activity.completed = []
+            activity.stage = nil
+            activity.step = 0
+        }
+        activity.target = target
+        activity.total = total
+
+        switch stageRaw {
+        case "propose":
+            activity.completed = []
+            activity.stage = .propose
+            activity.step = index
+            activity.active = true
+        case "validate":
+            activity.completed.insert(.propose)
+            activity.stage = .validate
+            activity.active = true
+        case "evaluate":
+            activity.completed.insert(.validate)
+            activity.stage = .evaluate
+            activity.active = true
+        case "commit":
+            activity.completed.insert(.evaluate)
+            activity.stage = .commit
+            activity.active = true
+        case "done":
+            activity.completed = Set(LearningStage.allCases)
+            activity.stage = nil
+            activity.active = false
+        default:
+            activity.completed = []
+            activity.stage = nil
+            activity.step = 0
+            activity.active = true
+        }
+        learningActivity = activity
+    }
+
     /// Channel 1: send a selected chat to the learning engine through the judge gate.
-    func sendToLearning(_ session: ChatSession) async {
+    /// Returns the verdict line, or nil when the runtime is not live or the call failed.
+    @discardableResult
+    func sendToLearning(_ session: ChatSession) async -> String? {
         guard runtime.isLive else {
             lastError = "Learning intake needs the live runtime."
-            return
+            return nil
         }
+        beginLearning("Judging evidence")
+        defer { endLearningRequest() }
         do {
             let decision = try await client.sendToLearning(sessionID: session.id)
-            logs.append(
+            let note = decision.admitted
+                ? "learning: admitted “\(session.title)” → targets: \(decision.lessons.joined(separator: ", "))"
+                : "learning: rejected “\(session.title)” — \(decision.reason)"
+            appendLog([
                 RunEvent(
                     type: "intake",
-                    message: decision.admitted
-                        ? "learning: admitted “\(session.title)” → targets: \(decision.lessons.joined(separator: ", "))"
-                        : "learning: rejected “\(session.title)” — \(decision.reason)"
+                    message: note,
+                    category: .learning,
+                    sessionId: session.id
                 )
-            )
-            if logs.count > 200 { logs.removeFirst(logs.count - 200) }
+            ])
+            return note
         } catch {
             lastError = "Could not send \(session.id) to learning: \(error.localizedDescription)"
+            return nil
         }
     }
 
@@ -941,17 +1329,19 @@ final class AppState {
     /// Returns nil on success or the rejection/error reason.
     func learnWorkflow(from data: String, title: String) async -> String? {
         guard runtime.isLive else { return "Learning intake needs the live runtime." }
+        beginLearning("Authoring workflow")
+        defer { endLearningRequest() }
         do {
             let result = try await client.learnFromData(data: data, title: title)
-            logs.append(
+            appendLog([
                 RunEvent(
                     type: "intake",
                     message: result.admitted
                         ? "learning: workflow authored → \(result.path)"
-                        : "learning: rejected — \(result.reason)"
+                        : "learning: rejected — \(result.reason)",
+                    category: .learning
                 )
-            )
-            if logs.count > 200 { logs.removeFirst(logs.count - 200) }
+            ])
             return result.admitted ? nil : result.reason
         } catch {
             return error.localizedDescription
@@ -962,17 +1352,19 @@ final class AppState {
     /// Returns a short status line for the Learning tab.
     func learnFromReflections() async -> String? {
         guard runtime.isLive else { return "Learning intake needs the live runtime." }
+        beginLearning("Judging reflections")
+        defer { endLearningRequest() }
         do {
             let records = try await client.learnFromReflections(limit: 5)
             if records.isEmpty { return "No reflections captured yet." }
             let admitted = records.filter(\.admitted).count
-            logs.append(
+            appendLog([
                 RunEvent(
                     type: "intake",
-                    message: "learning: reflections \(admitted)/\(records.count) admitted"
+                    message: "learning: reflections \(admitted)/\(records.count) admitted",
+                    category: .learning
                 )
-            )
-            if logs.count > 200 { logs.removeFirst(logs.count - 200) }
+            ])
             return "\(admitted) of \(records.count) admitted."
         } catch {
             return error.localizedDescription
@@ -992,6 +1384,48 @@ final class AppState {
             } catch {
                 self.lastError =
                     "Could not save the learning toggle: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// A skill's enable state lives in its own directory (`.disabled` marker),
+    /// so the runtime is the source of truth and every caller follows it.
+    func setSkillEnabled(_ skill: SkillItem, _ value: Bool) {
+        if let index = skills.firstIndex(where: { $0.name == skill.name }) {
+            skills[index].enabled = value
+        }
+        guard runtime.isLive else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.client.setSkillEnabled(name: skill.name, enabled: value)
+            } catch {
+                if let index = self.skills.firstIndex(where: { $0.name == skill.name }) {
+                    self.skills[index].enabled = !value
+                }
+                self.lastError =
+                    "Could not \(value ? "enable" : "disable") \(skill.name): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// A disabled tool is dropped from the toolset's model-facing schemas and
+    /// refused at dispatch; the runtime persists the set in `.ade/tools.json`.
+    func setToolEnabled(_ tool: ToolItem, _ value: Bool) {
+        if let index = tools.firstIndex(where: { $0.name == tool.name }) {
+            tools[index].enabled = value
+        }
+        guard runtime.isLive else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.client.setToolEnabled(name: tool.name, enabled: value)
+            } catch {
+                if let index = self.tools.firstIndex(where: { $0.name == tool.name }) {
+                    self.tools[index].enabled = !value
+                }
+                self.lastError =
+                    "Could not \(value ? "enable" : "disable") \(tool.name): \(error.localizedDescription)"
             }
         }
     }
@@ -1021,7 +1455,7 @@ final class AppState {
         // session row on the backend once a turn is remembered.
         if activeSessionID == nil { activeSessionID = sessionID }
         if let id = activeSessionID, !sessions.contains(where: { $0.id == id }) {
-            sessions.insert(ChatSession(id: id, title: "New session", date: Date()), at: 0)
+            sessions.insert(ChatSession(id: id, title: "New task", date: Date()), at: 0)
         }
 
         var user = ChatMessage(role: .user, text: text)
@@ -1077,6 +1511,7 @@ final class AppState {
                 case .done(let full):
                     self.updateMessage(assistantID) {
                         $0.text = full.isEmpty ? finalText : full
+                        self.settleLive(&$0)
                         self.closeTrace(&$0, title: "Replied")
                         $0.isStreaming = false
                         $0.phase = ""
@@ -1084,6 +1519,7 @@ final class AppState {
                 case .failed(let message):
                     self.updateMessage(assistantID) {
                         $0.text = $0.text.isEmpty ? "The runtime returned an error." : $0.text
+                        self.settleLive(&$0)
                         self.closeTrace(&$0, title: "Failed", detail: message)
                         $0.isStreaming = false
                         $0.phase = ""
@@ -1095,6 +1531,7 @@ final class AppState {
             }
             if Task.isCancelled {
                 self.updateMessage(assistantID) {
+                    self.settleLive(&$0)
                     self.closeTrace(&$0, title: "Stopped")
                     $0.isStreaming = false
                     $0.interrupted = true
@@ -1186,14 +1623,28 @@ final class AppState {
         let command = text.split(separator: " ").first.map(String.init) ?? text
         switch command {
         case "/new", "/clear":
-            Task { await newSession() }
-        case "/home": tab = .home
-        case "/body": tab = .body
-        case "/learning": tab = .learning
-        case "/workflows": tab = .workflows
-        case "/mcp", "/tools": tab = .tools
-        case "/memory", "/persona": tab = .memory
-        case "/code": tab = .code
+            Task { await newTask() }
+        case "/home", "/task":
+            select(.task)
+        case "/body", "/dashboard":
+            select(.dashboard)
+        case "/learning":
+            select(.learning)
+        case "/workflows":
+            learningPane = .data
+            select(.learning)
+        case "/mcp":
+            openSettings(.mcp)
+        case "/tools":
+            openSettings(.plugins)
+        case "/memory", "/persona":
+            openSettings(.memory)
+        case "/settings":
+            openSettings(.general)
+        case "/shortcuts":
+            openSettings(.shortcuts)
+        case "/code":
+            select(.code)
         case "/help":
             messages.append(ChatMessage(role: .assistant, text: MockData.slashHelp))
         default:
@@ -1220,6 +1671,7 @@ final class AppState {
             let activity = ToolActivity(id: UUID(), name: name, summary: args)
             appendActivity(activity, callID: callID)
             recordPhase("Running \(name)", detail: args)
+            if name == "browser_open" { openBrowserWindow() }
         case "tool_call.done":
             let callID = payload["tool_call_id"] as? String ?? ""
             let success = payload["success"] as? Bool ?? false
@@ -1230,10 +1682,33 @@ final class AppState {
                 success ? "\(name) returned" : "\(name) failed",
                 detail: String(result.prefix(160))
             )
+        case "question.request":
+            let id = payload["id"] as? String ?? ""
+            guard !id.isEmpty else { break }
+            let options = (payload["options"] as? [[String: Any]] ?? []).compactMap {
+                row -> RuntimeQuestion.Option? in
+                guard let label = row["label"] as? String else { return nil }
+                return RuntimeQuestion.Option(
+                    label: label,
+                    description: row["description"] as? String ?? ""
+                )
+            }
+            pendingQuestion = RuntimeQuestion(
+                id: id,
+                header: payload["header"] as? String ?? "",
+                question: payload["question"] as? String ?? "",
+                options: options,
+                multiple: payload["multiple"] as? Bool ?? false
+            )
         case "status":
             let status = payload["status"] as? String ?? "status"
+            if status == "learn" {
+                noteLearning(payload["metadata"] as? [String: Any] ?? [:])
+            }
             deviceEvents.append(RunEvent(type: "status", message: status))
             recordPhase(TurnPhase.text(payload))
+        case "thinking":
+            settleThinking(payload)
         case "error":
             let text = payload["message"] as? String ?? "runtime error"
             lastError = text
@@ -1250,30 +1725,98 @@ final class AppState {
         }
 
         guard type != "message.delta" else { return }
-        let summary: String
+        guard let entry = Self.logEntry(
+            type: type,
+            payload: payload,
+            serverId: object["id"] as? String,
+            sessionId: object["session_id"] as? String
+        ) else { return }
+        appendLog([entry])
+    }
+
+    /// Maps one bus event to a log row. Chat content is not a log row — the
+    /// transcript already shows the reply and its thinking.
+    static func logEntry(
+        type: String,
+        payload: [String: Any],
+        serverId: String?,
+        sessionId: String? = nil,
+        date: Date = Date()
+    ) -> RunEvent? {
+        var category: LogCategory = .runtime
+        var subject = ""
+        let message: String
         switch type {
+        case "message.start", "message.delta", "message.done", "thinking":
+            return nil
         case "tool_call.start":
             let name = payload["tool_name"] as? String ?? "tool"
-            let args = payload["tool_args"].flatMap { Self.summary($0) } ?? ""
-            summary = args.isEmpty ? name : "\(name) \(args)"
+            let args = payload["tool_args"].flatMap { summary($0) } ?? ""
+            message = args.isEmpty ? name : "\(name)  \(args)"
+            category = .tools
+            subject = name
         case "tool_call.done":
             let name = payload["tool_name"] as? String ?? "tool"
             let ok = payload["success"] as? Bool ?? false
             let result = payload["result"] as? String ?? ""
-            summary = "\(ok ? "ok" : "failed") · \(name) · \(result.prefix(120))"
+            message = "\(name) · \(ok ? "ok" : "failed") · \(result.prefix(160))"
+            category = .tools
+            subject = name
         case "tool_call.output":
-            summary = (payload["text"] as? String) ?? Self.summary(payload)
-        case "message.done":
-            summary = (payload["full_content"] as? String).map { String($0.prefix(120)) } ?? "reply"
+            message = String(((payload["text"] as? String) ?? summary(payload)).prefix(240))
+            category = .tools
+            subject = payload["tool_call_id"] as? String ?? ""
+        case "telemetry":
+            message = payload["message"] as? String ?? summary(payload)
+            category = .body
+            subject = payload["source"] as? String ?? payload["category"] as? String ?? ""
+        case "status":
+            let status = payload["status"] as? String ?? "status"
+            message = TurnPhase.text(payload)
+            category = status == "learn" ? .learning : .runtime
+            subject = status
+        case "error":
+            message = payload["message"] as? String ?? "runtime error"
+            category = .errors
+            subject = payload["error_type"] as? String ?? ""
         case "log":
-            summary = "\(payload["level"] as? String ?? "log") · \(payload["message"] as? String ?? "")"
+            let level = payload["level"] as? String ?? "log"
+            message = "\(level) · \(payload["message"] as? String ?? "")"
+            category = .system
+            subject = payload["source"] as? String ?? level
+        case "intake":
+            message = payload["message"] as? String ?? summary(payload)
+            category = .learning
         default:
-            summary = (payload["message"] as? String)
+            message = (payload["message"] as? String)
                 ?? (payload["status"] as? String)
-                ?? Self.summary(payload)
+                ?? summary(payload)
         }
-        logs.append(RunEvent(type: type, message: summary))
-        if logs.count > 200 { logs.removeFirst(logs.count - 200) }
+        return RunEvent(
+            type: type,
+            message: message,
+            category: category,
+            subject: subject,
+            sessionId: sessionId,
+            serverId: serverId,
+            date: date
+        )
+    }
+
+    /// Routes bus rows to their chat's bucket (or App for sessionless events)
+    /// and keeps every bucket at 200 rows.
+    private func appendLog(_ entries: [RunEvent]) {
+        for entry in entries {
+            if let session = entry.sessionId, !session.isEmpty {
+                var rows = logsBySession[session] ?? []
+                rows.append(entry)
+                if rows.count > 200 { rows.removeFirst(rows.count - 200) }
+                logsBySession[session] = rows
+            } else {
+                appLogs.append(entry)
+                if appLogs.count > 200 { appLogs.removeFirst(appLogs.count - 200) }
+            }
+        }
     }
 
     private func recordPhase(_ title: String, detail: String = "") {
@@ -1282,6 +1825,39 @@ final class AppState {
         if messages[index].steps.last?.title != title {
             messages[index].steps.append(TurnStep(title: title, detail: detail))
         }
+    }
+
+    /// The model's thinking for the step in flight: shown live, then attached to
+    /// that step when it closes so the finished trace still carries it.
+    private func settleThinking(_ payload: [String: Any]) {
+        guard isStreaming, let index = activeAssistantIndex() else { return }
+        let text = payload["text"] as? String ?? ""
+        let seconds = (payload["elapsed"] as? NSNumber)?.doubleValue ?? 0
+        if payload["done"] as? Bool ?? false {
+            if !text.isEmpty {
+                messages[index].thinking = text
+                messages[index].thinkingSeconds = seconds
+            }
+            settleLive(&messages[index])
+        } else if !text.isEmpty {
+            messages[index].thinking = text
+            messages[index].thinkingSeconds = seconds
+            messages[index].thinkingActive = true
+        }
+    }
+
+    /// Parks the live thinking on the last step and clears the card. Called on
+    /// the closing event and again when the reply lands, so a lost or late
+    /// `done` event cannot drop the thought process.
+    private func settleLive(_ message: inout ChatMessage) {
+        if !message.thinking.isEmpty,
+           let step = message.steps.indices.last,
+           message.steps[step].thinking.isEmpty {
+            message.steps[step].thinking = message.thinking
+            message.steps[step].thoughtSeconds = message.thinkingSeconds
+        }
+        message.thinking = ""
+        message.thinkingActive = false
     }
 
     private func appendActivity(_ activity: ToolActivity, callID: String) {        guard let index = activeAssistantIndex() else { return }
@@ -1353,12 +1929,472 @@ final class AppState {
         panel.canChooseDirectories = true
         panel.prompt = "Use workspace"
         if panel.runModal() == .OK, let url = panel.url {
-            workspaceLabel = url.lastPathComponent
+            mountWorkspace(url.path)
         }
     }
 
+    func mountWorkspace(_ path: String) {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            workspaceNotice = "Folder not found: \(path)"
+            recentWorkspaces.removeAll { $0 == path }
+            return
+        }
+        workspaceNotice = nil
+        workspacePath = path
+        recentWorkspaces.removeAll { $0 == path }
+        recentWorkspaces.insert(path, at: 0)
+        recentWorkspaces = Array(recentWorkspaces.prefix(5))
+        reloadWorkspace()
+    }
+
     func removeWorkspace() {
-        workspaceLabel = ""
+        workspacePath = ""
+        codePane = ""
+        codeFolder = nil
+        codeSelection = NSRange(location: 0, length: 0)
+        files = []
+        workspaceNotice = nil
+    }
+
+    /// Re-read the mounted folder off the main actor. The old tree stays up
+    /// until the new one lands, and `codePane` is fixed in the same turn as
+    /// `files`, so a frame can never pair a new tree with a stale selection.
+    func reloadWorkspace() {
+        let root = workspacePath
+        guard !root.isEmpty else { return }
+        Task {
+            let tree = await Task.detached { Self.readTree(root) }.value
+            guard workspacePath == root else { return }
+            files = tree
+            if !Self.tree(tree, has: codePane) {
+                codePane = Self.firstFile(in: tree)?.path ?? ""
+            }
+        }
+    }
+
+    // MARK: Workspace reads
+
+    /// A read-only tree of the picked folder. `shortcut: 6 levels / 3000
+    /// entries` — a deeper tree truncates silently; upgrade if the Code tab
+    /// needs a real index.
+    nonisolated static func readTree(_ root: String) -> [WorkspaceFile] {
+        let base = URL(fileURLWithPath: root, isDirectory: true)
+        var budget = 3000
+        func walk(_ dir: URL, _ relative: String, _ depth: Int) -> [WorkspaceFile] {
+            guard depth < 6, budget > 0,
+                  let urls = try? FileManager.default.contentsOfDirectory(
+                      at: dir,
+                      includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                      options: .skipsHiddenFiles
+                  ) else { return [] }
+            var nodes: [WorkspaceFile] = []
+            for url in urls {
+                guard budget > 0 else { break }
+                let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                // A symlink can point back up the tree; never follow one.
+                if values?.isSymbolicLink == true { continue }
+                let name = url.lastPathComponent
+                let path = relative.isEmpty ? name : relative + "/" + name
+                if values?.isDirectory == true {
+                    if ["node_modules", "build", "dist", "__pycache__"].contains(name) { continue }
+                    nodes.append(
+                        WorkspaceFile(path: path, name: name, isDirectory: true,
+                                      children: walk(url, path, depth + 1))
+                    )
+                } else {
+                    nodes.append(WorkspaceFile(path: path, name: name, isDirectory: false))
+                }
+                budget -= 1
+            }
+            return nodes.sorted { a, b in
+                a.isDirectory == b.isDirectory
+                    ? a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+                    : a.isDirectory
+            }
+        }
+        return walk(base, "", 0)
+    }
+
+    /// `shortcut: 256 KB preview` — a larger file is shown truncated.
+    nonisolated static func readSource(root: String, path: String) -> String {
+        guard !path.isEmpty else { return "" }
+        let url = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent(path)
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            return "Could not open \(path)"
+        }
+        defer { try? handle.close() }
+        let data = (try? handle.read(upToCount: 256 * 1024)) ?? Data()
+        if data.contains(0) { return "Binary file — not shown" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    nonisolated static func tree(_ nodes: [WorkspaceFile], has path: String) -> Bool {
+        nodes.contains { node in
+            node.path == path || (node.isDirectory && tree(node.children, has: path))
+        }
+    }
+
+    nonisolated static func firstFile(in nodes: [WorkspaceFile]) -> WorkspaceFile? {
+        for node in nodes {
+            if !node.isDirectory { return node }
+            if let found = firstFile(in: node.children) { return found }
+        }
+        return nil
+    }
+
+    // MARK: Code files
+
+    /// Resolve a workspace-relative path, refusing anything outside the mounted
+    /// folder. Every write goes through here.
+    private func workspaceURL(_ relative: String) -> URL? {
+        guard !workspacePath.isEmpty, !relative.isEmpty, !relative.hasPrefix("/") else { return nil }
+        let root = URL(fileURLWithPath: workspacePath, isDirectory: true).resolvingSymlinksInPath()
+        let url = root.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
+        guard url.path == root.path || url.path.hasPrefix(root.path + "/") else { return nil }
+        return url
+    }
+
+    /// The editor's text for a path: the unsaved draft, else empty until loaded.
+    func codeText(_ path: String) -> String {
+        codeDrafts[path] ?? ""
+    }
+
+    /// Read a file into its draft once. The view calls this when selection moves.
+    func loadCode(_ path: String) async {
+        guard !path.isEmpty, !workspacePath.isEmpty, codeDrafts[path] == nil else { return }
+        let root = workspacePath
+        let text = await Task.detached { Self.readSource(root: root, path: path) }.value
+        guard workspacePath == root, codeDrafts[path] == nil else { return }
+        codeDrafts[path] = text
+    }
+
+    func editCode(_ path: String, text: String) {
+        guard !path.isEmpty else { return }
+        codeDrafts[path] = text
+        codeDirty.insert(path)
+    }
+
+    @discardableResult
+    func saveCode() -> Bool {
+        let path = codePane
+        guard !path.isEmpty,
+              let text = codeDrafts[path],
+              !Self.isCodeSentinel(text),
+              let url = workspaceURL(path) else { return false }
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            codeDirty.remove(path)
+            note("Saved \(path)", announce: true)
+            return true
+        } catch {
+            note("Could not save \(path): \(error.localizedDescription)", announce: true)
+            return false
+        }
+    }
+
+    /// Where New File and Paste land: the picked folder, else the open file's.
+    func codeFolderPath() -> String {
+        if let folder = codeFolder, !folder.isEmpty { return folder }
+        let parent = (codePane as NSString).deletingLastPathComponent
+        return parent == "." ? "" : parent
+    }
+
+    func beginCodePrompt(_ kind: CodePromptKind, in folder: String? = nil, target: String = "") {
+        if let folder { codeFolder = folder }
+        codePromptTarget = target
+        codePromptText = target.isEmpty ? "" : (target as NSString).lastPathComponent
+        codePrompt = kind
+    }
+
+    func setCodeFontSize(_ size: Double) {
+        let clamped = min(max(size, 10), 28)
+        codeFontSize = clamped
+        UserDefaults.standard.set(clamped, forKey: "april.codeFontSize")
+    }
+
+    func commitCodePrompt() {
+        let raw = codePromptText
+        let kind = codePrompt
+        let target = codePromptTarget
+        codePrompt = nil
+        codePromptText = ""
+        codePromptTarget = ""
+        guard let name = Self.codeName(raw) else {
+            note("Enter a name with no slashes.", announce: true)
+            return
+        }
+        switch kind {
+        case .newFile: createCodeFile(named: name)
+        case .newFolder: createCodeFolder(named: name)
+        case .rename: renameCode(target, to: name)
+        case nil: break
+        }
+    }
+
+    func commitCodeDelete() {
+        guard let path = codeDeleteTarget else { return }
+        codeDeleteTarget = nil
+        trashCode(path)
+    }
+
+    private func createCodeFile(named name: String) {
+        let folder = codeFolderPath()
+        let path = folder.isEmpty ? name : folder + "/" + name
+        guard let url = workspaceURL(path) else {
+            note("That path is outside the workspace.", announce: true)
+            return
+        }
+        guard !FileManager.default.fileExists(atPath: url.path) else {
+            note("\(path) already exists.", announce: true)
+            return
+        }
+        do {
+            try Data().write(to: url)
+            codeDrafts[path] = ""
+            codeDirty.remove(path)
+            codePane = path
+            reloadWorkspace()
+            note("Created \(path)", announce: true)
+        } catch {
+            note("Could not create \(path): \(error.localizedDescription)", announce: true)
+        }
+    }
+
+    private func createCodeFolder(named name: String) {
+        let folder = codeFolderPath()
+        let path = folder.isEmpty ? name : folder + "/" + name
+        guard let url = workspaceURL(path) else {
+            note("That path is outside the workspace.", announce: true)
+            return
+        }
+        guard !FileManager.default.fileExists(atPath: url.path) else {
+            note("\(path) already exists.", announce: true)
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            codeFolder = path
+            reloadWorkspace()
+            note("Created folder \(path)", announce: true)
+        } catch {
+            note("Could not create \(path): \(error.localizedDescription)", announce: true)
+        }
+    }
+
+    func renameCode(_ path: String, to name: String) {
+        let folder = (path as NSString).deletingLastPathComponent
+        let target = folder.isEmpty ? name : folder + "/" + name
+        guard let from = workspaceURL(path), let to = workspaceURL(target), from.path != to.path else {
+            note("That path is outside the workspace.", announce: true)
+            return
+        }
+        guard !FileManager.default.fileExists(atPath: to.path) else {
+            note("\(target) already exists.", announce: true)
+            return
+        }
+        do {
+            try FileManager.default.moveItem(at: from, to: to)
+            migrateCode(from: path, to: target)
+            reloadWorkspace()
+            note("Renamed to \(target)", announce: true)
+        } catch {
+            note("Could not rename: \(error.localizedDescription)", announce: true)
+        }
+    }
+
+    func trashCode(_ path: String) {
+        guard let url = workspaceURL(path) else { return }
+        do {
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            discardCode(path)
+            reloadWorkspace()
+            note("Moved \(path) to Trash.", announce: true)
+        } catch {
+            note("Could not delete \(path): \(error.localizedDescription)", announce: true)
+        }
+    }
+
+    func cutCode(_ path: String) {
+        guard !path.isEmpty else { return }
+        fileClipboard = FileClipboard(path: path, cut: true)
+        note("Cut \((path as NSString).lastPathComponent).", announce: true)
+    }
+
+    func copyCode(_ path: String) {
+        guard !path.isEmpty else { return }
+        fileClipboard = FileClipboard(path: path, cut: false)
+        note("Copied \((path as NSString).lastPathComponent).", announce: true)
+    }
+
+    func pasteCode() {
+        guard let clip = fileClipboard else {
+            note("Nothing to paste.", announce: true)
+            return
+        }
+        guard let from = workspaceURL(clip.path) else {
+            note("The copied file is gone.", announce: true)
+            return
+        }
+        let folder = codeFolderPath()
+        let name = (clip.path as NSString).lastPathComponent
+        let target = folder.isEmpty ? name : folder + "/" + name
+        guard let to = workspaceURL(target) else {
+            note("That path is outside the workspace.", announce: true)
+            return
+        }
+        guard !FileManager.default.fileExists(atPath: to.path) else {
+            note("\(target) already exists.", announce: true)
+            return
+        }
+        if clip.cut, target == clip.path || target.hasPrefix(clip.path + "/") {
+            note("Cannot move a folder into itself.", announce: true)
+            return
+        }
+        do {
+            if clip.cut {
+                try FileManager.default.moveItem(at: from, to: to)
+                migrateCode(from: clip.path, to: target)
+                fileClipboard = nil
+            } else {
+                try FileManager.default.copyItem(at: from, to: to)
+            }
+            reloadWorkspace()
+            let verb = clip.cut ? "Moved" : "Copied"
+            note("\(verb) \(name) → \(folder.isEmpty ? "workspace root" : folder)", announce: true)
+        } catch {
+            note("Could not paste: \(error.localizedDescription)", announce: true)
+        }
+    }
+
+    // MARK: Code assistant
+
+    func askCode(_ instruction: String) async {
+        let question = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, !codeAssistantBusy else { return }
+        guard runtime.isLive else {
+            codeAssistantError = "Start the Python runtime to use the assistant."
+            return
+        }
+        let path = codePane
+        let content = codeText(path)
+        let selection = selectedCode()
+        codeAssistant.append(CodeMessage(role: .user, text: question))
+        codeAssistantBusy = true
+        codeAssistantError = nil
+        defer { codeAssistantBusy = false }
+        do {
+            let reply = try await client.codeAssist(
+                path: path, content: content, selection: selection, instruction: question
+            )
+            codeAssistant.append(CodeMessage(role: .assistant, text: reply))
+            AccessibilityNotification.Announcement("Assistant replied").post()
+        } catch {
+            codeAssistantError = error.localizedDescription
+            note("Assistant: \(error.localizedDescription)", announce: true)
+        }
+    }
+
+    func selectedCode() -> String {
+        let text = codeText(codePane) as NSString
+        guard codeSelection.location != NSNotFound,
+              codeSelection.length > 0,
+              codeSelection.location <= text.length else { return "" }
+        let range = NSRange(
+            location: codeSelection.location,
+            length: min(codeSelection.length, text.length - codeSelection.location)
+        )
+        return text.substring(with: range)
+    }
+
+    /// Apply an assistant reply to the open file as an unsaved edit.
+    func applyCode(_ raw: String, replaceSelection: Bool) {
+        let path = codePane
+        guard !path.isEmpty else { return }
+        let text = Self.stripCodeFence(raw)
+        guard !text.isEmpty else { return }
+        let current = codeText(path) as NSString
+        let start = codeSelection.location == NSNotFound
+            ? current.length
+            : min(max(codeSelection.location, 0), current.length)
+        let length = replaceSelection
+            ? min(max(codeSelection.length, 0), current.length - start)
+            : 0
+        let replaced = current.replacingCharacters(
+            in: NSRange(location: start, length: length), with: text
+        )
+        codeDrafts[path] = replaced
+        codeDirty.insert(path)
+        codeSelection = NSRange(location: start + (text as NSString).length, length: 0)
+        note(replaceSelection ? "Replaced the selection — unsaved." : "Inserted — unsaved.", announce: true)
+    }
+
+    // MARK: Code helpers
+
+    nonisolated static func codeName(_ raw: String) -> String? {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else {
+            return nil
+        }
+        return name
+    }
+
+    /// A tree/read error must never be edited and saved back over a binary.
+    nonisolated static func isCodeSentinel(_ text: String) -> Bool {
+        text.hasPrefix("Binary file — not shown") || text.hasPrefix("Could not open ")
+    }
+
+    /// The first fenced block, or the text as-is when it has no fence.
+    nonisolated static func stripCodeFence(_ raw: String) -> String {
+        guard let open = raw.range(of: "```") else {
+            return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let afterOpen = raw[open.upperBound...]
+        let body = afterOpen.drop(while: { $0 != "\n" })
+        guard !body.isEmpty else { return "" }
+        let inner = body.dropFirst()
+        guard let close = inner.range(of: "```") else {
+            return String(inner).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return String(inner[..<close.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func rebased(_ path: String, from: String, to: String) -> String? {
+        if path == from { return to }
+        if path.hasPrefix(from + "/") { return to + path.dropFirst(from.count) }
+        return nil
+    }
+
+    private func migrateCode(from: String, to: String) {
+        for path in Array(codeDrafts.keys) {
+            guard let moved = Self.rebased(path, from: from, to: to) else { continue }
+            codeDrafts[moved] = codeDrafts.removeValue(forKey: path)
+        }
+        for path in Array(codeDirty) {
+            guard let moved = Self.rebased(path, from: from, to: to) else { continue }
+            codeDirty.remove(path)
+            codeDirty.insert(moved)
+        }
+        if let moved = Self.rebased(codePane, from: from, to: to) { codePane = moved }
+        if let folder = codeFolder, let moved = Self.rebased(folder, from: from, to: to) { codeFolder = moved }
+        if let clip = fileClipboard, let moved = Self.rebased(clip.path, from: from, to: to) {
+            fileClipboard?.path = moved
+        }
+    }
+
+    private func discardCode(_ path: String) {
+        for candidate in Array(codeDrafts.keys) where candidate == path || candidate.hasPrefix(path + "/") {
+            codeDrafts[candidate] = nil
+        }
+        codeDirty = codeDirty.filter { $0 != path && !$0.hasPrefix(path + "/") }
+        if codePane == path || codePane.hasPrefix(path + "/") { codePane = "" }
+        if let folder = codeFolder, folder == path || folder.hasPrefix(path + "/") { codeFolder = nil }
+    }
+
+    private func note(_ text: String, announce: Bool = false) {
+        codeNotice = text
+        if announce { AccessibilityNotification.Announcement(text).post() }
     }
 
     func copy(_ text: String) {
@@ -1378,15 +2414,27 @@ final class AppState {
 
     // MARK: Tabs
 
-    func select(_ tab: TopDockTab) {
-        if self.tab == tab { return }
-        self.tab = tab
+    func select(_ section: AppSection) {
+        settingsOpen = false
+        if tab == section { return }
+        tab = section
+    }
+
+    func openSettings(_ page: SettingsPage = .general) {
+        settingsPage = page
+        settingsOpen = true
+        paletteOpen = false
+    }
+
+    func closeSettings() {
+        settingsOpen = false
     }
 
     func goBack() {
         guard historyIndex > 0 else { return }
         historyIndex -= 1
         pushingHistory = true
+        settingsOpen = false
         tab = history[historyIndex]
         pushingHistory = false
     }
@@ -1395,6 +2443,7 @@ final class AppState {
         guard historyIndex < history.count - 1 else { return }
         historyIndex += 1
         pushingHistory = true
+        settingsOpen = false
         tab = history[historyIndex]
         pushingHistory = false
     }
@@ -1402,7 +2451,7 @@ final class AppState {
     var canGoBack: Bool { historyIndex > 0 }
     var canGoForward: Bool { historyIndex < history.count - 1 }
 
-    private func pushHistory(_ tab: TopDockTab) {
+    private func pushHistory(_ tab: AppSection) {
         guard !pushingHistory else { return }
         if history[historyIndex] == tab { return }
         history = Array(history.prefix(historyIndex + 1))
@@ -1415,12 +2464,12 @@ final class AppState {
     var paletteItems: [PaletteItem] {
         var items: [PaletteItem] = []
 
-        for tab in TopDockTab.allCases {
+        for tab in AppSection.allCases {
             items.append(
                 PaletteItem(
                     id: "tab-\(tab.rawValue)",
                     title: tab.title,
-                    subtitle: "Top dock · ⌘\(tab.shortcut)",
+                    subtitle: "Section · ⌘\(tab.shortcut)",
                     icon: tab.icon,
                     kind: .tab,
                     target: tab.rawValue
@@ -1460,18 +2509,6 @@ final class AppState {
                     icon: "graduationcap",
                     kind: .lesson,
                     target: lesson.cue
-                )
-            )
-        }
-        for workflow in workflows {
-            items.append(
-                PaletteItem(
-                    id: "workflow-\(workflow.id)",
-                    title: workflow.name,
-                    subtitle: "\(workflow.mode) · \(workflow.steps.count) steps",
-                    icon: "arrow.triangle.branch",
-                    kind: .workflow,
-                    target: workflow.name
                 )
             )
         }
@@ -1517,30 +2554,23 @@ final class AppState {
     func activate(_ item: PaletteItem) {
         switch item.kind {
         case .tab:
-            if let tab = TopDockTab(rawValue: item.target) { select(tab) }
+            if let section = AppSection(rawValue: item.target) { select(section) }
         case .session:
             if let session = sessions.first(where: { $0.id == item.target }) {
                 Task { await restoreSession(session) }
             }
         case .device:
             bodyPane = item.target
-            select(.body)
+            select(.dashboard)
         case .lesson:
             if let lesson = lessons.first(where: { $0.cue == item.target }) {
                 learningPane = .lesson(lesson.id)
             }
             select(.learning)
-        case .workflow:
-            if let workflow = workflows.first(where: { $0.name == item.target }) {
-                workflowPane = .pipeline(workflow.id)
-            }
-            select(.workflows)
         case .tool:
-            toolPane = .tool(item.target)
-            select(.tools)
+            openSettings(.plugins)
         case .skill:
-            toolPane = .skill(item.target)
-            select(.tools)
+            openSettings(.skills)
         case .file:
             codePane = item.target
             select(.code)
@@ -1558,7 +2588,8 @@ final class AppState {
     private func updateSessionMeta() {
         guard let id = activeSessionID, let index = sessions.firstIndex(where: { $0.id == id }) else { return }
         sessions[index].messageCount = messages.count
-        if sessions[index].title.hasPrefix("New session")
+        if sessions[index].title.hasPrefix("New task")
+            || sessions[index].title.hasPrefix("New session")
             || sessions[index].title.hasPrefix("Local")
             || sessions[index].title.hasPrefix("Session ") {
             if let firstUser = messages.first(where: { $0.role == .user })?.text {

@@ -40,6 +40,7 @@ class InMemoryMemoryStore:
                 "content": turn.content,
                 "timestamp": datetime.now().isoformat(),
                 "processed": 0,
+                "trace": list(turn.trace),
             }
         )
         return turn_id

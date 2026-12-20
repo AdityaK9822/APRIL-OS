@@ -31,7 +31,8 @@ from .plugins import (
     load_manifest,
     uninstall,
 )
-from .registry import Toolset
+from .registry import Toolset, default_tool_state_path
+from .question import QuestionSource
 from .skills import Skill, SkillLoader, SkillsSource
 from .subagents import (
     ProcessSubagentRunner,
@@ -61,6 +62,7 @@ __all__ = [
     "McpRegistry",
     "McpRuntime",
     "McpSource",
+    "QuestionSource",
     "OAuthError",
     "TokenProvider",
     "probe_server",
@@ -77,6 +79,7 @@ __all__ = [
     "load_manifest",
     "uninstall",
     "Toolset",
+    "default_tool_state_path",
     "Skill",
     "SkillLoader",
     "SkillsSource",

@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import threading
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Generic, Optional, TypeVar
@@ -17,6 +19,21 @@ from typing import Any, Callable, Generic, Optional, TypeVar
 T = TypeVar("T")
 
 EventCallback = Callable[["Event"], None]
+
+# Which chat is emitting. Set by ``session_scope`` around a turn, read by
+# ``EventBus.emit``; thread-local by design (contextvars also survive
+# ``asyncio.to_thread`` context copies).
+_session: ContextVar[str] = ContextVar("april_event_session", default="")
+
+
+@contextmanager
+def session_scope(session_id: str):
+    """Attribute every event emitted inside the block to one chat."""
+    token = _session.set(str(session_id or ""))
+    try:
+        yield
+    finally:
+        _session.reset(token)
 
 
 @dataclass(frozen=True)
@@ -27,6 +44,7 @@ class Event(Generic[T]):
     payload: T = None  # type: ignore[assignment]
     timestamp: datetime = field(default_factory=datetime.now)
     id: str = field(default_factory=lambda: str(uuid.uuid4())[:8])
+    session_id: str = ""
 
 
 # --- payload dataclasses (arrive in Event.payload) -------------------------
@@ -96,6 +114,15 @@ class StatusEvent:
 
 
 @dataclass(frozen=True)
+class ThinkingEvent:
+    """A snapshot of the model's own reasoning for the step in flight."""
+
+    text: str
+    elapsed: float = 0.0
+    done: bool = False
+
+
+@dataclass(frozen=True)
 class TelemetryEvent:
     category: str
     source: str
@@ -142,10 +169,17 @@ class EventBus:
                         return True
         return False
 
-    def emit(self, event_type: str, payload: Any = None) -> Event:
+    def emit(
+        self,
+        event_type: str,
+        payload: Any = None,
+        *,
+        session_id: Optional[str] = None,
+    ) -> Event:
         if not isinstance(event_type, str):
             raise TypeError(f"event_type must be str, got {type(event_type).__name__}")
-        event = Event(event_type=event_type, payload=payload)
+        stamp = _session.get() if session_id is None else str(session_id)
+        event = Event(event_type=event_type, payload=payload, session_id=stamp or "")
         with self._lock:
             self._history.append(event)
             if len(self._history) > self._max_history:
@@ -220,6 +254,9 @@ class EventBus:
                 session_id=session_id,
                 payload=payload,
             ),
+            # An explicit payload session is the owner; empty falls back to the
+            # turn's scope.
+            session_id=session_id or None,
         )
 
     def emit_error(self, error_type, message, details=None):
@@ -230,10 +267,24 @@ class EventBus:
     def emit_status(self, status, metadata=None):
         return self.emit("status", StatusEvent(status=status, metadata=metadata or {}))
 
-    def get_history(self, event_type: Optional[str] = None, limit: int = 100) -> list[Event]:
+    def emit_thinking(self, text, elapsed=0.0, done=False):
+        return self.emit(
+            "thinking",
+            ThinkingEvent(text=str(text), elapsed=float(elapsed), done=bool(done)),
+        )
+
+    def get_history(
+        self,
+        event_type: Optional[str] = None,
+        limit: int = 100,
+        session_id: Optional[str] = None,
+    ) -> list[Event]:
         with self._lock:
             history = [
-                e for e in self._history if event_type is None or e.event_type == event_type
+                e
+                for e in self._history
+                if (event_type is None or e.event_type == event_type)
+                and (session_id is None or e.session_id == session_id)
             ]
             return history[-limit:]
 

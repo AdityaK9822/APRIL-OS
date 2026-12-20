@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import AsyncIterator
+from typing import AsyncIterator, Iterator
 
 from openai import AsyncOpenAI, OpenAI
 
@@ -25,6 +25,29 @@ def _reasoning(message) -> str:
         if value:
             return str(value)
     return ""
+
+
+def _delta(choice, chunk) -> Delta:
+    """One streamed chunk → Delta (text, reasoning, tool-call fragments, usage)."""
+    delta = choice.delta
+    calls = []
+    for tc in getattr(delta, "tool_calls", None) or []:
+        fn = getattr(tc, "function", None)
+        calls.append(
+            ToolCallDelta(
+                index=tc.index,
+                id=tc.id or "",
+                name=getattr(fn, "name", "") or "",
+                arguments=getattr(fn, "arguments", "") or "",
+            )
+        )
+    return Delta(
+        text=getattr(delta, "content", None),
+        tool_calls=calls,
+        usage=getattr(chunk, "usage", None),
+        finish_reason=choice.finish_reason,
+        reasoning=_reasoning(delta) or None,
+    )
 
 
 class OpenAIModel:
@@ -68,29 +91,28 @@ class OpenAIModel:
             reasoning=_reasoning(message),
         )
 
+    def stream_sync(self, req: ChatRequest) -> Iterator[Delta]:
+        """The same chunks, over the sync client so a blocking turn can show them.
+
+        ``include_usage`` is the one non-portable field: an endpoint that refuses
+        it loses token accounting, not the turn.
+        """
+        payload = {
+            **self._payload(req),
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        for chunk in self.client.chat.completions.create(**payload):
+            if not chunk.choices:
+                if getattr(chunk, "usage", None) is not None:
+                    yield Delta(usage=chunk.usage)
+                continue
+            yield _delta(chunk.choices[0], chunk)
+
     async def stream(self, req: ChatRequest) -> AsyncIterator[Delta]:
         payload = {**self._payload(req), "stream": True}
         stream = await self.async_client.chat.completions.create(**payload)
         async for chunk in stream:
             if not chunk.choices:
                 continue
-            choice = chunk.choices[0]
-            delta = choice.delta
-            calls = []
-            for tc in getattr(delta, "tool_calls", None) or []:
-                fn = getattr(tc, "function", None)
-                calls.append(
-                    ToolCallDelta(
-                        index=tc.index,
-                        id=tc.id or "",
-                        name=getattr(fn, "name", "") or "",
-                        arguments=getattr(fn, "arguments", "") or "",
-                    )
-                )
-            yield Delta(
-                text=getattr(delta, "content", None),
-                tool_calls=calls,
-                usage=getattr(chunk, "usage", None),
-                finish_reason=choice.finish_reason,
-                reasoning=_reasoning(delta) or None,
-            )
+            yield _delta(chunk.choices[0], chunk)

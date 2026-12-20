@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from ..llm import ChatRequest, Model
@@ -23,6 +24,7 @@ class Engine:
         proposer=None,
         runs_root: str | Path = "runs",
         tag: str = "",
+        on_stage: Callable[[str, dict], None] | None = None,
     ):
         self.target = target
         self.model = model
@@ -33,6 +35,16 @@ class Engine:
         self.proposer = proposer
         self.runs_root = Path(runs_root)
         self.tag = tag
+        self.on_stage = on_stage
+
+    def _stage(self, stage: str, **metadata) -> None:
+        """Report real engine progress; a broken listener never stops learning."""
+        if self.on_stage is None:
+            return
+        try:
+            self.on_stage(stage, metadata)
+        except Exception:
+            pass
 
     def run(self, trace: Trace | None = None) -> Lesson | None:
         trace = trace or Trace()
@@ -45,16 +57,21 @@ class Engine:
         base = self.target.read()
         candidates: list[tuple[float, dict, dict]] = []
         for index in range(self.k):
+            self._stage("propose", index=index, k=self.k)
             proposal = _extract_json(self._propose(base, trace, index))
             if proposal is None:
                 continue
+            self._stage("validate", index=index, k=self.k)
             snapshot = self.target.edit(proposal)
             if self.target.validate(snapshot):
                 continue
+            self._stage("evaluate", index=index, k=self.k)
             score = self.target.evaluate(snapshot, trace)
             candidates.append((score, snapshot, proposal))
         if not candidates:
+            self._stage("done", ok=False)
             return None
+        self._stage("commit", k=self.k)
         score, snapshot, proposal = max(candidates, key=lambda item: item[0])
         self.target.commit(snapshot)
         lesson = Lesson(
@@ -66,12 +83,14 @@ class Engine:
         )
         if self.library is not None:
             self.library.add(lesson)
+        self._stage("done", ok=True, score=float(score))
         return lesson
 
     def _run_workflow(self, trace: Trace) -> Lesson | None:
         """The full Propose-Probe-Compose loop for the workflow target."""
         from .schedule import run_task
 
+        self._stage("propose", task=trace.task_id)
         result = run_task(
             trace.task_id,
             self.k,
@@ -83,7 +102,9 @@ class Engine:
             tag=self.tag,
         )
         if result.status != "ok":
+            self._stage("done", ok=False)
             return None
+        self._stage("commit", task=trace.task_id)
         lesson = Lesson(
             cue=f"workflow: {trace.task_id}",
             action="schedule.run_task",
@@ -93,6 +114,7 @@ class Engine:
         )
         if self.library is not None:
             self.library.add(lesson)
+        self._stage("done", ok=True, score=1.0)
         return lesson
 
     def _propose(self, base: dict, trace: Trace, index: int) -> str:

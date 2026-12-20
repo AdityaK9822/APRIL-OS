@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SidebarView: View {
     @Environment(AppState.self) private var app
-    @State private var hoveringNew = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var groups: [(String, [ChatSession])] {
         let order = ["Today", "Yesterday", "Previous 7 days", "Older"]
@@ -29,29 +29,111 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        Sidebar(width: 260) {
-            sidebarHeader
+        Sidebar(width: 240, showsHeader: false) {
+            EmptyView()
         } content: {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    quickSearch
-
-                    if app.tab == .home {
-                        sessionList
-                    } else {
-                        TabRail()
-                            .padding(8)
-                    }
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                navList
+                Separator()
+                    .padding(.vertical, 8)
+                taskListHeader
+                ScrollView {
+                    sessionList
+                        .purpleScrollBar()
                 }
+                .frame(maxHeight: .infinity)
+                .scrollIndicators(.hidden)
             }
-            .scrollIndicators(.hidden)
+            .frame(maxHeight: .infinity, alignment: .top)
         } footer: {
             footer
         }
     }
 
+    // MARK: Header
+
+    private var header: some View {
+        HStack(spacing: 4) {
+            WindowControls()
+            ChromeIconButton(system: "sidebar.left", help: "Toggle sidebar  ⌘\\", size: 26) {
+                withAnimation(Motion.enabled(Motion.layout, reduce: reduceMotion)) {
+                    app.sidebarVisible.toggle()
+                }
+            }
+            Spacer(minLength: 2)
+            LearningIndicator()
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .frame(height: 44)
+    }
+
+    // MARK: Navigation
+
+    private var navList: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            ForEach(AppSection.allCases) { section in
+                navRow(section)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 2)
+    }
+
+    private func navRow(_ section: AppSection) -> some View {
+        let selected = app.tab == section && !app.settingsOpen
+        let disabled = section == .task && app.isStreaming
+        return SourceRow(
+            selected: selected,
+            accessibilityValue: disabled ? "Unavailable while a turn runs" : ""
+        ) {
+            guard !disabled else { return }
+            if section == .task {
+                Task { await app.newTask() }
+            } else {
+                app.select(section)
+            }
+        } content: {
+            HStack(spacing: 9) {
+                Image(systemName: section.icon)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(selected ? Theme.accent : Theme.muted)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+                Text(section.title)
+                    .font(Typeface.ui)
+                    .foregroundStyle(selected ? Theme.ink : Theme.bodyText)
+                    .lineLimit(1)
+                Spacer()
+            }
+            .frame(height: 30)
+        }
+        .disabled(disabled)
+        .opacity(disabled ? 0.5 : 1)
+        .help(disabled ? "Wait for this turn to finish" : "\(section.title)  ⌘\(section.shortcut)")
+    }
+
+    // MARK: Task list
+
+    private var taskListHeader: some View {
+        HStack(spacing: 6) {
+            MicroLabel(text: "Task list")
+            Spacer(minLength: 4)
+            ChromeIconButton(
+                system: "magnifyingglass",
+                help: "Quick search  ⌘K",
+                size: 26
+            ) {
+                app.paletteOpen = true
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 2)
+    }
+
     private var sessionList: some View {
-        LazyVStack(alignment: .leading, spacing: 2) {
+        LazyVStack(alignment: .leading, spacing: 1) {
             if !pinnedSessions.isEmpty {
                 SidebarGroup(label: "Pinned") {
                     ForEach(pinnedSessions) { session in
@@ -71,7 +153,7 @@ struct SidebarView: View {
             if app.savedSessions.isEmpty {
                 EmptyState(
                     icon: "bubble.left.and.bubble.right",
-                    title: "No sessions yet",
+                    title: "No tasks yet",
                     detail: "Start one with \u{2318}N."
                 )
             }
@@ -84,100 +166,33 @@ struct SidebarView: View {
                 }
             }
         }
-        .padding(.bottom, 14)
-    }
-
-    @ViewBuilder private var sidebarHeader: some View {
-        if app.tab == .home {
-            newSessionCard
-        } else {
-            HStack(spacing: 8) {
-                Text(app.tab.title)
-                    .font(Typeface.uiMedium)
-                    .foregroundStyle(Theme.ink)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                ChromeIconButton(system: "plus", help: "New session  ⌘N", size: 24) {
-                    Task { await app.newSession() }
-                }
-            }
-            .padding(.horizontal, 12)
-            .frame(height: TitleBand.height)
-        }
-    }
-
-    private var newSessionCard: some View {
-        Button {
-            Task { await app.newSession() }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "plus")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
-                Text("New session")
-                    .font(Typeface.uiMedium)
-                    .foregroundStyle(Theme.ink)
-                Spacer()
-                Kbd(keys: "⌘N")
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 36)
-            .cardSurface(radius: Radius.sm, fill: hoveringNew ? Theme.hover : Theme.card)
-        }
-        .buttonStyle(TactileButtonStyle())
-        .onHover { hoveringNew = $0 }
-        .padding(.horizontal, 10)
-        .frame(height: TitleBand.height)
-    }
-
-    /// Below the title-band hairline, so the line runs unbroken from the
-    /// workspace through the sidebar.
-    private var quickSearch: some View {
-        Button {
-            app.paletteOpen = true
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 14, weight: .medium))
-                Text("Quick search")
-                    .font(Typeface.ui)
-                Spacer()
-                Kbd(keys: "⌘K")
-            }
-            .foregroundStyle(Theme.bodyText)
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-        }
-        .buttonStyle(TactileButtonStyle())
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
+        .padding(.bottom, 12)
     }
 
     private var footer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Separator()
 
-            Text("APRIL · local runtime")
-                .font(Typeface.micro)
-                .foregroundStyle(Theme.muted)
-                .padding(.horizontal, 12)
+            WorkspaceMenu(height: 26)
+                .padding(.horizontal, 8)
+                .padding(.top, 8)
 
             HStack(spacing: 6) {
-                WorkspaceMenu(height: 28)
-
+                LogoMark(size: 18)
+                Text("APRIL")
+                    .font(Typeface.uiMedium)
+                    .foregroundStyle(Theme.ink)
                 Spacer(minLength: 0)
-
-                ChromeIconButton(system: app.themeMode.icon, help: "Switch appearance", size: 28) {
+                ChromeIconButton(system: app.themeMode.icon, help: "Switch appearance", size: 26) {
                     app.setTheme(app.themeMode == .light ? .dark : .light)
                 }
-                ChromeIconButton(system: "gearshape", help: "Settings", size: 28) {
-                    app.configOpen = true
+                ChromeIconButton(system: "gearshape", help: "Settings", size: 26) {
+                    app.openSettings()
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 8)
         }
-        .padding(.top, 8)
-        .padding(.bottom, 10)
+        .padding(.bottom, 8)
     }
 
     private func groupName(_ date: Date) -> String {
@@ -199,35 +214,36 @@ private struct SessionRow: View {
 
     private var isActive: Bool { app.activeSessionID == session.id }
     private var isArchived: Bool { session.archived }
-    /// The dots only show on hover, when pinned, or while active — the slot is
-    /// always laid out so the row never reflows when they fade in.
+    /// The menu only shows on hover, when pinned, or while active — the slot is
+    /// always laid out so the row never reflows when it appears.
     private var showsActions: Bool { hovering || session.pinned || isActive }
 
     var body: some View {
         SidebarItem(isActive: isActive) {
-            HStack(spacing: 2) {
+            HStack(spacing: 4) {
                 Button {
                     Task { await app.restoreSession(session) }
                 } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            if app.unread.contains(session.id) {
-                                Circle()
-                                    .fill(Theme.accent)
-                                    .frame(width: 6, height: 6)
-                                    .accessibilityHidden(true)
-                            }
-                            if session.pinned {
-                                Image(systemName: "pin.fill")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(Theme.accent)
-                            }
-                            Text(session.title)
-                                .font(Typeface.ui)
-                                .foregroundStyle(Theme.ink)
-                                .lineLimit(1)
+                    HStack(spacing: 6) {
+                        if app.unread.contains(session.id) {
+                            Circle()
+                                .fill(Theme.accent)
+                                .frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
                         }
-                        Text("\(session.messageCount) messages · \(Self.time(session.date))")
+                        if session.pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(Theme.muted)
+                                .accessibilityHidden(true)
+                        }
+                        Text(session.title)
+                            .font(Typeface.ui)
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(1)
+                            .help(session.title)
+                        Spacer(minLength: 4)
+                        Text(Self.age(session.date))
                             .font(Typeface.micro)
                             .foregroundStyle(Theme.muted)
                             .lineLimit(1)
@@ -239,25 +255,31 @@ private struct SessionRow: View {
                 .focusRing().actionTarget()
                 .accessibilityAddTraits(isActive ? .isSelected : [])
 
-                Menu {
-                    menuItems
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.muted)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
+                if showsActions {
+                    Menu {
+                        menuItems
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .focusRing()
+                    .accessibilityLabel("Task actions")
+                    .help("Task actions")
+                } else {
+                    // A hidden menu stays out of the key loop and the AX tree:
+                    // an invisible control must not be focusable (2.4.7).
+                    Color.clear.frame(width: 22, height: 22)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .opacity(showsActions ? 1 : 0)
-                .allowsHitTesting(showsActions)
-                .accessibilityLabel("Session actions")
             }
-            .padding(.leading, 10)
+            .padding(.leading, 8)
             .padding(.trailing, 4)
-            .padding(.vertical, 8)
+            .padding(.vertical, 6)
         }
         .padding(.horizontal, 4)
         .contentShape(Rectangle())
@@ -265,13 +287,13 @@ private struct SessionRow: View {
         .animation(Motion.fade, value: hovering)
         .animation(Motion.fade, value: isActive)
         .contextMenu { menuItems }
-        .alert("Rename session", isPresented: $renaming) {
+        .alert("Rename task", isPresented: $renaming) {
             TextField("Title", text: $draftTitle)
             Button("Save") { Task { await app.rename(session, to: draftTitle) } }
             Button("Cancel", role: .cancel) {}
         }
         .confirmationDialog("Delete “\(session.title)”?", isPresented: $confirmDelete) {
-            Button("Delete", role: .destructive) { Task { await app.deleteSession(session) } }
+            Button("Delete task", role: .destructive) { Task { await app.deleteSession(session) } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Removes the transcript from the runtime database. Learned memory is kept.")
@@ -292,12 +314,18 @@ private struct SessionRow: View {
         }
         Button("Delete…", role: .destructive) { confirmDelete = true }
         Divider()
-        Button("Copy session ID") { app.copy(session.id) }
+        Button("Copy task ID") { app.copy(session.id) }
     }
 
-    private static func time(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = Calendar.current.isDateInToday(date) ? "h:mm a" : "MMM d"
-        return formatter.string(from: date)
+    /// Compact, locale-shaped age: a time today, then days, then a short date.
+    private static func age(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        let days = calendar.dateComponents([.day], from: date, to: Date()).day ?? 0
+        if days == 1 { return "1d" }
+        if days < 7 { return "\(days)d" }
+        return date.formatted(.dateTime.month(.abbreviated).day())
     }
 }

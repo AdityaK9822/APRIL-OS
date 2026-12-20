@@ -6,53 +6,69 @@ import UniformTypeIdentifiers
 // MARK: - Shared chrome
 
 /// The page chrome every feature tab shares: a header over one scrolling
-/// detail pane. The matching rail lives in the app sidebar (`TabRail`).
+/// detail pane.
 struct TabScaffold<Detail: View>: View {
     let title: String
-    let subtitle: String
-    var badge: String?
     @ViewBuilder var detail: () -> Detail
 
     var body: some View {
-        VStack(spacing: 0) {
-            PageHeader(title: title, subtitle: subtitle, badge: badge)
-                .padding(.horizontal, 24)
-                .frame(height: TitleBand.height, alignment: .leading)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                PageHeader(title: title)
+                detail()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(24)
+            .purpleScrollBar()
+        }
+        .scrollIndicators(.hidden)
+    }
+}
 
-            Separator()
+/// A 220pt context rail inside the section content. The main sidebar is now
+/// navigation + tasks, so each section carries its own source list.
+struct SectionRail<Content: View>: View {
+    @ViewBuilder var content: () -> Content
 
+    var body: some View {
+        HStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    detail()
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(24)
+                content()
+                    .padding(8)
+                    .purpleScrollBar()
             }
             .scrollIndicators(.hidden)
+            .frame(width: 220)
+            .background(Theme.sidebar)
+
+            Separator(axis: .vertical)
         }
     }
 }
 
-/// The current tab's rail, hosted in the shared sidebar.
-struct TabRail: View {
-    @Environment(AppState.self) private var app
+/// Page header + one scrolling detail, with the section rail on the leading
+/// edge.
+struct SectionScaffold<Rail: View, Detail: View>: View {
+    let title: String
+    @ViewBuilder var rail: () -> Rail
+    @ViewBuilder var detail: () -> Detail
 
     var body: some View {
-        switch app.tab {
-        case .body:
-            BodyRail()
-        case .learning:
-            LearningRail()
-        case .workflows:
-            WorkflowsRail()
-        case .tools:
-            ToolsRail()
-        case .memory:
-            MemoryRail()
-        case .code:
-            CodeRail()
-        case .home:
-            EmptyView()
+        HStack(spacing: 0) {
+            SectionRail {
+                rail()
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    PageHeader(title: title)
+                    detail()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(24)
+                .purpleScrollBar()
+            }
+            .scrollIndicators(.hidden)
         }
     }
 }
@@ -74,32 +90,41 @@ private struct PanelCard<Content: View>: View {
 
 // MARK: - Body
 
-struct BodyTabView: View {
+struct DashboardView: View {
+    var body: some View {
+        TabScaffold(title: "Dashboard") {
+            EmptyState(
+                icon: "square.grid.2x2",
+                title: "Nothing here yet",
+                detail: "The body, learning and task surfaces have their own sections. This pane is reserved."
+            )
+        }
+    }
+}
+
+/// The 3D section is a reserved space: a title over an empty pane.
+struct ModelTabView: View {
+    var body: some View {
+        TabScaffold(title: AppSection.model.title) {
+            EmptyState(
+                icon: "cube",
+                title: "Nothing here yet",
+                detail: "This section is reserved for a 3D viewport. Nothing is wired behind it."
+            )
+        }
+    }
+}
+
+struct BodyDetail: View {
     @Environment(AppState.self) private var app
-    @State private var name = ""
-    @State private var transport = "http"
-    @State private var address = ""
-    @State private var busy = false
-    @State private var notice: String?
-    @State private var noticeIsError = false
+    @State private var confirmRemove: ESP32DeviceNode?
 
     private var selectedDevice: ESP32DeviceNode? {
         app.devices.first { $0.id == app.bodyPane }
     }
 
-    private var canSubmit: Bool {
-        app.runtime.isLive
-            && !busy
-            && !name.trimmingCharacters(in: .whitespaces).isEmpty
-            && !address.trimmingCharacters(in: .whitespaces).isEmpty
-    }
-
     var body: some View {
-        TabScaffold(
-            title: "Body",
-            subtitle: "Networked physical devices · april/body",
-            badge: "READ / WRITE"
-        ) {
+        VStack(alignment: .leading, spacing: 24) {
             if let device = selectedDevice {
                 DetailHeader(
                     eyebrow: "Limb · \(device.kind)",
@@ -111,160 +136,27 @@ struct BodyTabView: View {
                 EmptyState(
                     icon: "cpu",
                     title: app.devices.isEmpty ? "No limbs yet" : "Select a limb",
-                    detail: app.devices.isEmpty
-                        ? "Register the ESP32 below: HTTP needs the station IP the firmware prints, serial needs the USB tty. The agent sees a new limb through body_read on its next call — no restart."
-                        : "Pick a limb in the sidebar to read its telemetry or remove it."
+                    detail: app.devices.isEmpty ? "Register a limb above." : nil
                 )
             }
 
-            registerCard
             runtimeEvents
         }
-        .task { await app.probeAllLimbs() }
-        .onChange(of: transport) { _, value in
-            guard value == "serial",
-                  address.isEmpty || address.hasPrefix("http"),
-                  let first = app.serialPorts.first
-            else { return }
-            address = first
-        }
-    }
-
-    // MARK: Registration
-
-    private var registerCard: some View {
-        PanelCard(
-            title: "Register a limb",
-            trailing: app.limbsWired ? "persisted" : "not mounted"
+        .confirmationDialog(
+            "Remove “\(confirmRemove?.name ?? "")”?",
+            isPresented: Binding(
+                get: { confirmRemove != nil },
+                set: { if !$0 { confirmRemove = nil } }
+            )
         ) {
-            Text("The id is the slug of the name, so “Bench Lamp” becomes bench-lamp — that is what the agent passes to body_write.")
-                .font(Typeface.ui)
-                .foregroundStyle(Theme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 8) {
-                TextField("Name", text: $name)
-                    .textFieldStyle(.plain)
-                    .fieldStyle()
-                    .frame(maxWidth: 220)
-                    .accessibilityLabel("Limb name")
-
-                Picker("Transport", selection: $transport) {
-                    Text("HTTP").tag("http")
-                    Text("Serial").tag("serial")
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 140)
+            Button("Remove limb", role: .destructive) {
+                if let device = confirmRemove { Task { await remove(device) } }
+                confirmRemove = nil
             }
-
-            HStack(spacing: 8) {
-                TextField(
-                    transport == "http" ? "http://192.168.1.42/" : "/dev/cu.usbmodem1101",
-                    text: $address
-                )
-                .textFieldStyle(.plain)
-                .fieldStyle()
-                .accessibilityLabel("Limb address")
-
-                AprilButton(
-                    variant: .primary,
-                    size: .sm,
-                    title: "Add limb",
-                    systemImage: "plus",
-                    isDisabled: !canSubmit
-                ) {
-                    Task { await register() }
-                }
-            }
-
-            if transport == "serial" {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 8) {
-                        Text(
-                            app.serialPorts.isEmpty
-                                ? "No USB tty detected — plug the board in, then refresh."
-                                : "Detected ports"
-                        )
-                        .font(Typeface.micro)
-                        .foregroundStyle(Theme.muted)
-                        Spacer()
-                        Button("Refresh") {
-                            Task { await app.refreshLimbs() }
-                        }
-                        .font(Typeface.micro)
-                        .foregroundStyle(Theme.accent)
-                        .buttonStyle(.plain)
-                        .focusRing().actionTarget()
-                        .disabled(!app.runtime.isLive)
-                    }
-                    ForEach(app.serialPorts, id: \.self) { port in
-                        Button {
-                            address = port
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "cable.connector")
-                                    .font(.system(size: 11, weight: .medium))
-                                Text(port)
-                                    .font(Typeface.micro)
-                            }
-                            .foregroundStyle(Theme.bodyText)
-                            .padding(.horizontal, 8)
-                            .frame(height: Control.xs)
-                            .background(
-                                RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                                    .fill(Theme.pill)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .focusRing().actionTarget()
-                        .help("Use \(port)")
-                    }
-                }
-            }
-
-            if !app.runtime.isLive {
-                Text("Demo mode: start the Python runtime to register a limb.")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-            } else if let notice {
-                Text(notice)
-                    .font(Typeface.micro)
-                    .foregroundStyle(noticeIsError ? Theme.ink : Theme.accent)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Button("Cancel", role: .cancel) { confirmRemove = nil }
+        } message: {
+            Text("Deletes the registry entry. The limb's own hardware is untouched.")
         }
-    }
-
-    private func register() async {
-        busy = true
-        notice = nil
-        defer { busy = false }
-        let wanted = name.trimmingCharacters(in: .whitespaces)
-        if let error = await app.registerLimb(
-            name: wanted,
-            transport: transport,
-            address: address.trimmingCharacters(in: .whitespaces)
-        ) {
-            notice = error
-            noticeIsError = true
-            return
-        }
-        name = ""
-        address = ""
-        noticeIsError = false
-        guard let added = app.devices.first(where: { $0.name == wanted }) else {
-            notice = "Registered \(wanted)."
-            app.bodyPane = app.devices.first?.id
-            return
-        }
-        app.bodyPane = added.id
-        notice = "Registered \(added.name). Probing…"
-        await app.probeLimb(id: added.id)
-        let online = app.devices.first { $0.id == added.id }?.online ?? false
-        notice = online
-            ? "\(added.name) answered."
-            : "\(added.name) saved, but it did not answer — check the address."
     }
 
     // MARK: Selected limb
@@ -275,7 +167,7 @@ struct BodyTabView: View {
             trailing: device.source == "registry" ? "added here" : "from .env"
         ) {
             HStack(spacing: 8) {
-                Text(device.checked ? (device.online ? "online" : "unreachable") : "not probed")
+                Text(device.checked ? (device.online ? "online" : "offline") : "not probed")
                     .font(Typeface.micro)
                     .foregroundStyle(device.online ? Theme.accent : Theme.muted)
                 if let error = device.error, !error.isEmpty {
@@ -302,16 +194,9 @@ struct BodyTabView: View {
                         systemImage: "trash",
                         isDisabled: !app.runtime.isLive
                     ) {
-                        Task { await remove(device) }
+                        confirmRemove = device
                     }
                 }
-            }
-
-            if device.source == "env" {
-                Text("Registered in .env (APRIL_ESP32_DEVICES / APRIL_SERIAL_DEVICES). Edit .env and restart to remove it.")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if !device.telemetry.isEmpty {
@@ -335,13 +220,10 @@ struct BodyTabView: View {
 
     private func remove(_ device: ESP32DeviceNode) async {
         if let error = await app.removeLimb(id: device.id) {
-            notice = error
-            noticeIsError = true
+            app.lastError = error
             return
         }
         if app.bodyPane == device.id { app.bodyPane = app.devices.first?.id }
-        notice = "Removed \(device.name)."
-        noticeIsError = false
     }
 
     private var runtimeEvents: some View {
@@ -416,7 +298,7 @@ private struct DeviceCard: View {
                 HStack(spacing: 12) {
                     ForEach(device.metrics) { metric in
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(metric.label.uppercased())
+                            Text(metric.label)
                                 .font(Typeface.micro)
                                 .foregroundStyle(Theme.muted)
                             Text(metric.value)
@@ -448,21 +330,16 @@ private struct DeviceCard: View {
                     .foregroundStyle(Theme.muted)
             }
         }
-        .cursorGlow()
     }
 }
 
-/// The Body rail, hosted in the shared sidebar.
+/// The Body rail, used inside Settings → Agent capabilities → Body.
 struct BodyRail: View {
     @Environment(AppState.self) private var app
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            SourceGroupHeader(text: "Limbs") {
-                Text("\(app.devices.filter(\.online).count)/\(app.devices.count) online")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-            }
+            limbsHeader
 
             ForEach(app.devices) { device in
                 SourceRow(
@@ -501,6 +378,37 @@ struct BodyRail: View {
         .onChange(of: app.devices.count) { _, _ in selectFirst() }
     }
 
+    private var limbsHeader: some View {
+        HStack(spacing: 6) {
+            MicroLabel(text: "Limbs")
+            Button {
+                app.limbRegisterOpen = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Theme.accent)
+                    .frame(width: 18, height: 18)
+                    .background(Circle().fill(Theme.accent.opacity(0.12)))
+                    .overlay(
+                        Circle().strokeBorder(Theme.accent.opacity(0.35), lineWidth: 0.75)
+                    )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .focusRing()
+            .actionTarget()
+            .help("Register a limb")
+            .accessibilityLabel("Register a limb")
+            Spacer(minLength: 4)
+            Text("\(app.devices.filter(\.online).count)/\(app.devices.count) online")
+                .font(Typeface.micro)
+                .foregroundStyle(Theme.muted)
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 12)
+        .padding(.bottom, 4)
+    }
+
     private func selectFirst() {
         if app.bodyPane == nil || !app.devices.contains(where: { $0.id == app.bodyPane }) {
             app.bodyPane = app.devices.first?.id
@@ -534,7 +442,6 @@ struct LearningTabView: View {
     @State private var sending = false
     @State private var reflectionNote: String?
     @State private var reflectionRunning = false
-    private let stages = ["Propose", "Validate", "Evaluate", "Commit"]
 
     private var selectedLesson: LessonItem? {
         guard case .lesson(let id) = app.learningPane else { return nil }
@@ -542,10 +449,9 @@ struct LearningTabView: View {
     }
 
     var body: some View {
-        TabScaffold(
-            title: "Learning",
-            subtitle: "april/learning · propose, validate, evaluate, commit"
-        ) {
+        SectionScaffold(title: "Learning") {
+            LearningRail()
+        } detail: {
             switch app.learningPane {
             case .chats, nil:
                 sessionIntake
@@ -559,12 +465,10 @@ struct LearningTabView: View {
                 } else {
                     EmptyState(
                         icon: "graduationcap",
-                        title: "No lessons loaded",
-                        detail: "Admitted evidence writes lessons here."
+                        title: "No lessons loaded"
                     )
                 }
             }
-            enginePath
             learnTargets
         }
     }
@@ -573,54 +477,55 @@ struct LearningTabView: View {
         VStack(alignment: .leading, spacing: 24) {
             DetailHeader(eyebrow: "Intake · chats", title: "Learn from chats")
             Card {
-                Text("Pick a recorded chat. A judge decides whether it teaches a reusable pattern, then the learn targets run. Nothing learns passively unless the toggle below is on.")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-
                 if app.savedSessions.isEmpty {
                     EmptyState(
                         icon: "bubble.left.and.bubble.right",
-                        title: "No recorded chats",
-                        detail: "Sessions appear here after their first turn."
+                        title: "No recorded chats"
                     )
                 } else {
-                    VStack(spacing: 0) {
-                        ForEach(Array(app.savedSessions.prefix(6))) { session in
-                            Button {
-                                sessionChoice = sessionChoice == session.id ? nil : session.id
-                            } label: {
-                                HStack(spacing: 9) {
-                                    Image(systemName: sessionChoice == session.id ? "largecircle.fill.circle" : "circle")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(sessionChoice == session.id ? Theme.accent : Theme.muted)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(session.title)
-                                            .font(Typeface.meta)
-                                            .foregroundStyle(Theme.bodyText)
-                                            .lineLimit(1)
-                                        Text("\(session.messageCount) messages")
-                                            .font(Typeface.micro)
-                                            .foregroundStyle(Theme.muted)
+                    // Every recorded chat is choosable; the list scrolls
+                    // instead of a hard cap that hides real data.
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(Array(app.savedSessions)) { session in
+                                Button {
+                                    sessionChoice = sessionChoice == session.id ? nil : session.id
+                                } label: {
+                                    HStack(spacing: 9) {
+                                        Image(systemName: sessionChoice == session.id ? "largecircle.fill.circle" : "circle")
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(sessionChoice == session.id ? Theme.accent : Theme.muted)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(session.title)
+                                                .font(Typeface.meta)
+                                                .foregroundStyle(Theme.bodyText)
+                                                .lineLimit(1)
+                                            Text("\(session.messageCount) messages")
+                                                .font(Typeface.micro)
+                                                .foregroundStyle(Theme.muted)
+                                        }
+                                        Spacer()
+                                        if session.pinned {
+                                            Image(systemName: "pin.fill")
+                                                .font(.system(size: 10, weight: .medium))
+                                                .foregroundStyle(Theme.accent)
+                                        }
                                     }
-                                    Spacer()
-                                    if session.pinned {
-                                        Image(systemName: "pin.fill")
-                                            .font(.system(size: 10, weight: .medium))
-                                            .foregroundStyle(Theme.accent)
-                                    }
+                                    .padding(.vertical, 8)
+                                    .contentShape(Rectangle())
                                 }
-                                .padding(.vertical, 7)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .focusRing().actionTarget()
-                            .accessibilityAddTraits(sessionChoice == session.id ? .isSelected : [])
-                            if session.id != app.savedSessions.prefix(6).last?.id {
-                                Separator(color: Theme.hairline.opacity(0.6))
+                                .buttonStyle(.plain)
+                                .focusRing().actionTarget()
+                                .accessibilityAddTraits(sessionChoice == session.id ? .isSelected : [])
+                                if session.id != app.savedSessions.last?.id {
+                                    Separator(color: Theme.hairline.opacity(0.6))
+                                }
                             }
                         }
+                        .purpleScrollBar()
                     }
+                    .scrollIndicators(.hidden)
+                    .frame(maxHeight: 240)
 
                     HStack(spacing: 10) {
                         AprilButton(
@@ -640,57 +545,16 @@ struct LearningTabView: View {
                     }
                 }
 
-                Toggle(isOn: Binding(
+                Toggle("Learn in the background", isOn: Binding(
                     get: { app.passiveLearning },
                     set: { app.setPassiveLearning($0) }
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Learn in the background")
-                            .font(Typeface.ui)
-                            .foregroundStyle(Theme.bodyText)
-                        Text("When on, admitted turns learn automatically. Off by default — learning is never silent.")
-                            .font(Typeface.micro)
-                            .foregroundStyle(Theme.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+                ))
                 .toggleStyle(.switch)
+                .tint(Theme.accent)
                 .disabled(!app.runtime.isLive)
                 .opacity(app.runtime.isLive ? 1 : 0.5)
                 .accessibilityLabel("Passive learning")
             }
-        }
-    }
-
-    private var enginePath: some View {
-        PanelCard(title: "Engine path", trailing: "memory · device") {
-            HStack(spacing: 7) {
-                ForEach(Array(stages.enumerated()), id: \.offset) { index, stage in
-                    HStack(spacing: 7) {
-                        HStack(spacing: 5) {
-                            Text("\(index + 1)")
-                                .font(Typeface.metaStrong)
-                                .foregroundStyle(Theme.accent)
-                            Text(stage)
-                                .font(Typeface.micro)
-                                .foregroundStyle(Theme.bodyText)
-                        }
-                        .padding(.horizontal, 9)
-                        .frame(height: 24)
-                        .background(Capsule().fill(Theme.pill))
-                        if index < stages.count - 1 {
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.muted)
-                        }
-                    }
-                }
-                Spacer()
-            }
-            Text("The workflow target can run the full probe + blind-selection loop, but that path needs an adapter passed into build(). The API does not wire one, so this screen does not claim probe data.")
-                .font(Typeface.micro)
-                .foregroundStyle(Theme.muted)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -721,8 +585,7 @@ struct LearningTabView: View {
             if app.learnTargets.isEmpty {
                 EmptyState(
                     icon: "target",
-                    title: "No learn targets",
-                    detail: "Not exposed by /api/status. The runtime reads APRIL_LEARN_TARGETS at startup."
+                    title: "No learn targets"
                 )
             } else {
                 HStack(spacing: 6) {
@@ -738,10 +601,6 @@ struct LearningTabView: View {
         VStack(alignment: .leading, spacing: 24) {
             DetailHeader(eyebrow: "Intake · reflections", title: "Learn from reflections")
             Card {
-                Text("Thinking traces captured from past turns. The judge admits only traces that show a reusable pattern, then the learn targets run.")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     AprilButton(
                         variant: .outline,
@@ -768,8 +627,7 @@ struct LearningTabView: View {
         sending = true
         defer { sending = false }
         sessionNote = nil
-        await app.sendToLearning(session)
-        sessionNote = app.logs.last(where: { $0.type == "intake" })?.message
+        sessionNote = await app.sendToLearning(session)
     }
 
     private func sendReflections() async {
@@ -848,10 +706,6 @@ struct LearningRail: View {
             Text("No lessons yet")
                 .font(Typeface.metaMedium)
                 .foregroundStyle(Theme.bodyText)
-            Text("Admitted evidence writes lessons here — the cue, its evidence, and the action to reuse.")
-                .font(Typeface.micro)
-                .foregroundStyle(Theme.muted)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -864,7 +718,7 @@ struct LearningRail: View {
     }
 }
 
-/// Channel 2 shared by the Learning and Workflows tabs.
+/// Channel 2 shared by Learning's data intake.
 private struct LearnFromDataCard: View {
     @Environment(AppState.self) private var app
     @State private var dataInput = ""
@@ -889,11 +743,6 @@ private struct LearnFromDataCard: View {
         VStack(alignment: .leading, spacing: 24) {
             DetailHeader(eyebrow: "Intake · data", title: "Learn from data")
             Card {
-                Text("Load a document. The model authors a workflow from it, the engine refines it, and the lesson goes to the library.")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-
                 HStack(spacing: 10) {
                     Button("Choose file…") { importing = true }
                         .font(Typeface.micro)
@@ -1018,481 +867,9 @@ private struct LearnFromDataCard: View {
     }
 }
 
-// MARK: - Workflows
-
-struct WorkflowsTabView: View {
-    @Environment(AppState.self) private var app
-
-    private var selectedWorkflow: AIWorkflow? {
-        guard case .pipeline(let id) = app.workflowPane else { return nil }
-        return app.workflows.first { $0.id == id }
-    }
-
-    var body: some View {
-        TabScaffold(
-            title: "Workflows",
-            subtitle: "Workflows, subagents, and routines",
-            badge: "PREVIEW"
-        ) {
-            switch app.workflowPane {
-            case .intake, nil:
-                LearnFromDataCard()
-            case .pipeline:
-                if let workflow = selectedWorkflow {
-                    DetailHeader(
-                        eyebrow: "Workflow · \(workflow.mode)",
-                        title: workflow.name,
-                        trailing: "preview"
-                    )
-                    workflowCard(workflow)
-                } else {
-                    EmptyState(
-                        icon: "arrow.triangle.branch",
-                        title: "No workflows loaded",
-                        detail: "Workflows appear in the sidebar once the runtime exposes them."
-                    )
-                }
-            }
-        }
-        .onAppear {
-            if app.workflowPane == nil {
-                app.workflowPane = app.workflows.first.map { .pipeline($0.id) } ?? .intake
-            }
-        }
-    }
-
-    private func workflowCard(_ workflow: AIWorkflow) -> some View {
-        Card {
-            Text(workflow.summary)
-                .font(Typeface.micro)
-                .foregroundStyle(Theme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(workflow.steps.enumerated()), id: \.element.id) { index, step in
-                    HStack(alignment: .top, spacing: 10) {
-                        VStack(spacing: 0) {
-                            ZStack {
-                                Circle()
-                                    .fill(Theme.pill)
-                                    .frame(width: 24, height: 24)
-                                Image(systemName: step.icon)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(Theme.accent)
-                            }
-                            if index < workflow.steps.count - 1 {
-                                Rectangle()
-                                    .fill(Theme.hairline)
-                                    .frame(width: 1)
-                                    .frame(minHeight: 18)
-                            }
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(step.title)
-                                    .font(Typeface.uiMedium)
-                                    .foregroundStyle(Theme.ink)
-                                Badge(text: step.kind, variant: .muted)
-                            }
-                            Text(step.detail)
-                                .font(Typeface.meta)
-                                .foregroundStyle(Theme.muted)
-                        }
-                        Spacer()
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
-
-            HStack {
-                Button("Use in prompt") { app.attachWorkflow(workflow) }
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.accent)
-                    .buttonStyle(.plain)
-                    .focusRing().actionTarget()
-                Spacer()
-                Text("not runnable yet")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-            }
-        }
-    }
-
-}
-
-/// The Workflows rail, hosted in the shared sidebar.
-struct WorkflowsRail: View {
-    @Environment(AppState.self) private var app
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            SourceGroupLabel(text: "Intake")
-            SourceRow(selected: app.workflowPane == .intake) {
-                app.workflowPane = .intake
-            } content: {
-                HStack(spacing: 7) {
-                    Image(systemName: "doc.badge.arrow.up")
-                        .font(.system(size: 12))
-                        .foregroundStyle(app.workflowPane == .intake ? Theme.accent : Theme.muted)
-                        .frame(width: 14)
-                    Text("Data → workflow")
-                        .font(Typeface.meta)
-                        .foregroundStyle(Theme.bodyText)
-                        .lineLimit(1)
-                    Spacer()
-                }
-            }
-
-            SourceGroupHeader(text: "Workflows") {
-                Text("\(app.workflows.count)")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-            }
-
-            ForEach(app.workflows) { workflow in
-                SourceRow(selected: app.workflowPane == .pipeline(workflow.id)) {
-                    app.workflowPane = .pipeline(workflow.id)
-                } content: {
-                    HStack(spacing: 8) {
-                        Text(workflow.name)
-                            .font(Typeface.meta)
-                            .foregroundStyle(Theme.bodyText)
-                            .lineLimit(1)
-                        Spacer()
-                        Text(workflow.mode)
-                            .font(Typeface.micro)
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
-            }
-            if app.workflows.isEmpty {
-                Text("No workflows loaded")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-            }
-        }
-        .onAppear(perform: selectDefault)
-        .onChange(of: app.workflows.count) { _, _ in selectDefault() }
-    }
-
-    private func selectDefault() {
-        switch app.workflowPane {
-        case .intake:
-            break
-        case .pipeline(let id) where app.workflows.contains(where: { $0.id == id }):
-            break
-        default:
-            app.workflowPane = app.workflows.first.map { .pipeline($0.id) } ?? .intake
-        }
-    }
-}
-
-// MARK: - Tools & MCP
-
-struct ToolsTabView: View {
-    @Environment(AppState.self) private var app
-    @State private var testResult: [String: String] = [:]
-    @State private var skillText: String?
-    @State private var skillLoading = false
-    @State private var skillFailed = false
-
-    var body: some View {
-        TabScaffold(
-            title: "Tools & MCP",
-            subtitle: "Registry, skills, plugins, hooks · april/tools"
-        ) {
-            detail
-        }
-        .onAppear(perform: selectDefault)
-        .task(id: app.toolPane) {
-            guard app.runtime.isLive, case .skill(let name) = app.toolPane else {
-                skillText = nil
-                skillLoading = false
-                skillFailed = false
-                return
-            }
-            skillText = nil
-            skillLoading = true
-            skillFailed = false
-            defer { skillLoading = false }
-            do {
-                skillText = try await app.client.fetchSkillText(name: name)
-            } catch {
-                skillFailed = true
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var detail: some View {
-        switch app.toolPane {
-        case .tool(let name):
-            if let tool = app.tools.first(where: { $0.name == name }) {
-                DetailHeader(eyebrow: "Builtin tool", title: tool.name)
-                Text(tool.description)
-                    .font(Typeface.ui)
-                    .foregroundStyle(Theme.bodyText)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 820, alignment: .leading)
-            }
-        case .skill(let name):
-            if let skill = app.skills.first(where: { $0.name == name }) {
-                DetailHeader(eyebrow: "Skill · \(skill.scope)", title: skill.name)
-                if let skillText {
-                    Card(padding: 20, spacing: 0) {
-                        MarkdownView(text: skillText, measure: nil)
-                    }
-                } else {
-                    Text(skill.description)
-                        .font(Typeface.ui)
-                        .foregroundStyle(Theme.bodyText)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 820, alignment: .leading)
-                    if skillLoading {
-                        Text("Loading full skill text…")
-                            .font(Typeface.micro)
-                            .foregroundStyle(Theme.muted)
-                    } else if skillFailed {
-                        Text("Full skill text unavailable.")
-                            .font(Typeface.micro)
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
-                Text("Loaded through load_skill when a request matches. Only the skills in the sidebar are discovered in this workspace.")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        case .server(let id):
-            if let server = app.mcpServers.first(where: { $0.id == id }) {
-                DetailHeader(eyebrow: "MCP server", title: server.name)
-                HStack(spacing: 6) {
-                    Badge(text: server.transport, variant: .muted)
-                    Badge(text: server.enabled ? "enabled" : "disabled", variant: server.enabled ? .primary : .muted)
-                }
-                Text(server.command.isEmpty ? server.url : server.command)
-                    .font(Typeface.mono)
-                    .foregroundStyle(Theme.bodyText)
-                    .lineLimit(2)
-                    .textSelection(.enabled)
-
-                if app.runtime.isLive {
-                    HStack(spacing: 12) {
-                        Button("Test") { test(server) }
-                            .font(Typeface.micro)
-                            .foregroundStyle(Theme.accent)
-                            .buttonStyle(.plain)
-                            .focusRing().actionTarget()
-                        Button("Delete") { delete(server) }
-                            .font(Typeface.micro)
-                            .foregroundStyle(Theme.muted)
-                            .buttonStyle(.plain)
-                            .focusRing().actionTarget()
-                    }
-                    if let result = testResult[server.id] {
-                        Text(result)
-                            .font(Typeface.meta)
-                            .foregroundStyle(Theme.bodyText)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-                Text("The registry is file-backed. Testing or deleting does not spawn or connect a server.")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        case nil:
-            EmptyState(
-                icon: "wrench.and.screwdriver",
-                title: "Select a tool, skill, or server",
-                detail: nil
-            )
-        }
-    }
-
-    private func selectDefault() {
-        guard app.toolPane == nil else { return }
-        if let tool = app.tools.first {
-            app.toolPane = .tool(tool.name)
-        } else if let skill = app.skills.first {
-            app.toolPane = .skill(skill.name)
-        } else if let server = app.mcpServers.first {
-            app.toolPane = .server(server.id)
-        }
-    }
-
-    private func test(_ server: MCPServerItem) {
-        Task {
-            do {
-                testResult[server.id] = try await app.client.testMCP(id: server.id)
-            } catch {
-                testResult[server.id] = error.localizedDescription
-            }
-        }
-    }
-
-    private func delete(_ server: MCPServerItem) {
-        Task {
-            do {
-                try await app.client.deleteMCP(id: server.id)
-                app.mcpServers = try await app.client.fetchMCP()
-                testResult[server.id] = nil
-                app.toolPane = nil
-                selectDefault()
-            } catch {
-                testResult[server.id] = error.localizedDescription
-            }
-        }
-    }
-}
-
-/// The Tools rail, hosted in the shared sidebar.
-struct ToolsRail: View {
-    @Environment(AppState.self) private var app
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var skillsExpanded = false
-    @State private var skillsBrowseOpen = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            if !app.tools.isEmpty {
-                SourceGroupHeader(text: "Builtin tools") {
-                    Text("\(app.tools.count)")
-                        .font(Typeface.micro)
-                        .foregroundStyle(Theme.muted)
-                }
-                ForEach(app.tools) { tool in
-                    SourceRow(selected: app.toolPane == .tool(tool.name)) {
-                        app.toolPane = .tool(tool.name)
-                    } content: {
-                        HStack(spacing: 7) {
-                            Image(systemName: "wrench")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.muted)
-                                .frame(width: 14)
-                            Text(tool.name)
-                                .font(Typeface.meta)
-                                .foregroundStyle(Theme.bodyText)
-                                .lineLimit(1)
-                            Spacer()
-                        }
-                    }
-                }
-            }
-
-            SourceGroupHeader(text: "Skills") {
-                Button("Browse") { skillsBrowseOpen = true }
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.accent)
-                    .buttonStyle(.plain)
-                    .focusRing().actionTarget()
-            }
-
-            ForEach(skillsExpanded ? app.skills : Array(app.skills.prefix(5))) { skill in
-                SourceRow(selected: app.toolPane == .skill(skill.name)) {
-                    app.toolPane = .skill(skill.name)
-                } content: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "book.closed")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.accent)
-                            .frame(width: 14)
-                        Text(skill.name)
-                            .font(Typeface.meta)
-                            .foregroundStyle(Theme.bodyText)
-                            .lineLimit(1)
-                        Spacer()
-                    }
-                }
-            }
-            if app.skills.isEmpty {
-                Text("No skills discovered")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-            } else if app.skills.count > 5 {
-                Button(skillsExpanded ? "Show less" : "Show all (\(app.skills.count))") {
-                    withAnimation(Motion.enabled(Motion.layout, reduce: reduceMotion)) {
-                        skillsExpanded.toggle()
-                    }
-                }
-                .font(Typeface.micro)
-                .foregroundStyle(Theme.accent)
-                .buttonStyle(.plain)
-                .focusRing().actionTarget()
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-            }
-
-            SourceGroupHeader(text: "MCP servers") {
-                if app.runtime.isLive {
-                    Button("Add") { app.mcpAddOpen = true }
-                        .font(Typeface.micro)
-                        .foregroundStyle(Theme.accent)
-                        .buttonStyle(.plain)
-                        .focusRing().actionTarget()
-                }
-            }
-
-            ForEach(app.mcpServers) { server in
-                SourceRow(
-                    selected: app.toolPane == .server(server.id),
-                    accessibilityValue: server.enabled ? "enabled" : "disabled"
-                ) {
-                    app.toolPane = .server(server.id)
-                } content: {
-                    HStack(spacing: 7) {
-                        Image(systemName: server.enabled ? "circle.fill" : "circle")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(server.enabled ? Theme.accent : Theme.muted)
-                            .frame(width: 9)
-                            .accessibilityHidden(true)
-                        Text(server.name)
-                            .font(Typeface.meta)
-                            .foregroundStyle(Theme.bodyText)
-                            .lineLimit(1)
-                        Spacer()
-                        if !server.enabled {
-                            Text("disabled")
-                                .font(Typeface.micro)
-                                .foregroundStyle(Theme.muted)
-                        }
-                    }
-                }
-            }
-            if app.mcpServers.isEmpty {
-                Text("No servers registered")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-            }
-        }
-        .sheet(isPresented: $skillsBrowseOpen) {
-            SkillsBrowseSheet().environment(app)
-        }
-        .onAppear(perform: selectDefault)
-    }
-
-    private func selectDefault() {
-        guard app.toolPane == nil else { return }
-        if let tool = app.tools.first {
-            app.toolPane = .tool(tool.name)
-        } else if let skill = app.skills.first {
-            app.toolPane = .skill(skill.name)
-        } else if let server = app.mcpServers.first {
-            app.toolPane = .server(server.id)
-        }
-    }
-}
-
 // MARK: - Memory & Persona
 
-struct MemoryTabView: View {
+struct MemoryDetail: View {
     @Environment(AppState.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1505,19 +882,14 @@ struct MemoryTabView: View {
     ]
 
     var body: some View {
-        TabScaffold(
-            title: "Memory & Persona",
-            subtitle: "april/memory · april/persona · profiles"
-        ) {
-            switch app.memoryPane {
-            case .profile, nil:
+        switch app.memoryPane {
+        case .profile, nil:
+            oceanKernel
+        case .pattern(let id):
+            if let pattern = app.patterns.first(where: { $0.id == id }) {
+                patternDetail(pattern)
+            } else {
                 oceanKernel
-            case .pattern(let id):
-                if let pattern = app.patterns.first(where: { $0.id == id }) {
-                    patternDetail(pattern)
-                } else {
-                    oceanKernel
-                }
             }
         }
     }
@@ -1525,7 +897,7 @@ struct MemoryTabView: View {
     private var oceanKernel: some View {
         VStack(alignment: .leading, spacing: 24) {
             DetailHeader(
-                eyebrow: "Persona · local preview",
+                eyebrow: "Persona",
                 title: "OCEAN kernel",
                 trailing: "temperature \(String(format: "%.2f", app.ocean.temperature))"
             )
@@ -1562,11 +934,6 @@ struct MemoryTabView: View {
                         ChartDatum(label: trait.0, value: Double(app.ocean[keyPath: trait.1]))
                     })
                 }
-
-                Text("Choosing a profile changes this preview only. Writing a profile changes sampling temperature and guardrails, so it needs a validated write route before it can persist.")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -1603,11 +970,6 @@ struct MemoryTabView: View {
                             .focusRing().actionTarget()
                     }
                 }
-
-                Text("Fact-level memory has no read route yet; only aggregate patterns are exposed.")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .animation(Motion.enabled(Motion.fade, reduce: reduceMotion), value: pattern.status)
@@ -1714,128 +1076,497 @@ struct MemoryRail: View {
 
 struct CodeTabView: View {
     @Environment(AppState.self) private var app
-    @State private var mode: CodeMode = .diff
-    @State private var note = ""
-    @State private var commentLine: Int?
-
-    private var selectedDiff: DiffFile? {
-        app.diffs.first(where: { $0.path == app.codePane })
-    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var selectedName: String {
         app.codePane.split(separator: "/").last.map(String.init) ?? app.codePane
     }
 
+    private var dirty: Bool { app.codeDirty.contains(app.codePane) }
+
     var body: some View {
-        TabScaffold(
-            title: "Code",
-            subtitle: "Workspace explorer · read-only",
-            badge: app.files.isEmpty ? "NOT WIRED" : nil
-        ) {
-            if app.files.isEmpty {
-                EmptyState(
-                    icon: "folder",
-                    title: "No workspace mounted",
-                    detail: "Live mode has no file, git, or diff route yet (GET /api/workspace/files). Demo mode shows the fixture tree."
-                )
-            } else {
-                DetailHeader(
-                    eyebrow: "Workspace · read-only",
-                    title: selectedName,
-                    trailing: selectedDiff.map { "+\($0.additions) −\($0.deletions)" }
-                )
+        HStack(spacing: 0) {
+            SectionRail {
+                CodeRail()
+            }
 
-                HStack {
-                    Text(app.codePane)
-                        .font(Typeface.meta)
-                        .foregroundStyle(Theme.muted)
-                        .lineLimit(1)
-                    Spacer()
-                    if selectedDiff != nil {
-                        Tabs(selection: $mode, options: [(.diff, "Diff"), (.source, "Source")])
+            VStack(spacing: 0) {
+                PageHeader(title: "Code")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 16)
+                    .padding(.bottom, 10)
+
+                if app.workspacePath.isEmpty {
+                    ScrollView {
+                        connectState
+                            .padding(24)
+                            .purpleScrollBar()
                     }
-                }
-
-                if mode == .diff, let diff = selectedDiff {
-                    diffView(diff)
+                    .scrollIndicators(.hidden)
+                } else if app.files.isEmpty {
+                    EmptyState(icon: "folder", title: "This folder is empty")
+                        .frame(maxHeight: .infinity)
                 } else {
-                    sourceView
+                    workspace
                 }
-
-                commentsCard
             }
         }
     }
 
-    private func diffView(_ diff: DiffFile) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(diff.lines.enumerated()), id: \.element.id) { index, line in
-                    DiffRow(
-                        line: line,
-                        number: index + 1,
-                        commented: app.codeComments[diff.path]?.contains(where: { $0.hasPrefix("L\(index + 1):") }) ?? false,
-                        onComment: {
-                            commentLine = index + 1
-                        }
-                    )
+    private var workspace: some View {
+        VStack(spacing: 0) {
+            toolbar
+
+            if app.codePane.isEmpty {
+                EmptyState(icon: "doc.text", title: "Open a file from the Workspace rail")
+                    .frame(maxHeight: .infinity)
+            } else {
+                editor
+                if app.codeAssistantOpen {
+                    CodeAssistantPanel()
+                        .frame(height: 300)
+                        .transition(.move(edge: .bottom))
                 }
+                statusBar
             }
-            .padding(.vertical, 4)
         }
-        .frame(maxHeight: 520)
-        .scrollIndicators(.hidden)
-        .cardSurface()
+        .task(id: "\(app.workspacePath)|\(app.codePane)") {
+            await app.loadCode(app.codePane)
+        }
     }
 
-    private var sourceView: some View {
-        ScrollView {
-            Text(app.codePane.hasSuffix("main.cpp") ? MockData.firmwareCode : "# Fixture\n# \(app.codePane)\n\nLive workspace reads are not wired.")
-                .font(Typeface.mono)
-                .foregroundStyle(Theme.bodyText)
-                .lineSpacing(Typeface.monoLineSpacing)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
+    private var toolbar: some View {
+        HStack(spacing: 6) {
+            Text(app.codePane)
+                .font(Typeface.meta)
+                .foregroundStyle(Theme.muted)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .accessibilityLabel(app.codePane.isEmpty ? "No file open" : "Open file: \(app.codePane)")
+
+            if dirty {
+                Text("Unsaved")
+                    .font(Typeface.overline)
+                    .foregroundStyle(Theme.accent)
+            }
+
+            Spacer(minLength: 8)
+
+            ChromeIconButton(system: "doc.badge.plus", help: "New file (⇧⌘N)", size: 28) {
+                app.beginCodePrompt(.newFile)
+            }
+
+            if dirty {
+                ChromeIconButton(system: "square.and.arrow.down", help: "Save (⌘S)", size: 28) {
+                    app.saveCode()
+                }
+            }
+
+            ChromeIconButton(
+                system: "sparkles",
+                help: "Code assistant (⌥⌘I)",
+                active: app.codeAssistantOpen,
+                size: 28
+            ) {
+                toggleAssistant()
+            }
+            .accessibilityValue(app.codeAssistantOpen ? "open" : "closed")
         }
-        .frame(maxHeight: 520)
-        .cardSurface()
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .frame(height: 38)
     }
 
-    private var commentsCard: some View {
-        Card(padding: 12, spacing: 8) {
-            CardHeader(title: "Review notes", trailing: "local only")
-            if let line = commentLine {
-                Badge(text: "line \(line)", variant: .primary)
+    private var editor: some View {
+        let path = app.codePane
+        let readOnly = AppState.isCodeSentinel(app.codeText(path))
+        return CodeEditor(
+            text: Binding(
+                get: { app.codeText(path) },
+                set: { app.editCode(path, text: $0) }
+            ),
+            selection: Binding(
+                get: { app.codeSelection },
+                set: { app.codeSelection = $0 }
+            ),
+            label: "Code editor, \(selectedName)",
+            fontSize: app.codeFontSize,
+            editable: !readOnly,
+            onSave: { app.saveCode() }
+        )
+        .background(Theme.card)
+        .overlay(alignment: .top) {
+            if readOnly {
+                Text("This file is not text; it opens read-only.")
+                    .font(Typeface.ui)
+                    .foregroundStyle(Theme.bodyText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Theme.pill)
             }
-            CardContent(spacing: 8) {
-                if let comments = app.codeComments[app.codePane], !comments.isEmpty {
-                    ForEach(comments, id: \.self) { comment in
-                        Text(comment)
-                            .font(Typeface.meta)
-                            .foregroundStyle(Theme.bodyText)
-                    }
-                }
-                HStack(spacing: 8) {
-                    TextField("Note for this file…", text: $note)
-                        .textFieldStyle(.plain)
-                        .font(Typeface.micro)
-                        .accessibilityLabel("Review note")
-                        .fieldStyle()
-                    Button("Add") {
-                        let prefix = commentLine.map { "L\($0): " } ?? ""
-                        guard !note.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-                        app.codeComments[app.codePane, default: []].append(prefix + note)
-                        note = ""
-                    }
+        }
+    }
+
+    private var statusBar: some View {
+        HStack(spacing: 10) {
+            Text(app.codeNotice ?? app.codePane)
+                .font(Typeface.micro)
+                .foregroundStyle(Theme.muted)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 8)
+            if app.codeAssistantBusy {
+                Text("Assistant…")
                     .font(Typeface.micro)
                     .foregroundStyle(Theme.accent)
-                    .buttonStyle(.plain)
-                    .focusRing().actionTarget()
-                    .disabled(note.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if dirty {
+                Text("⌘S to save")
+                    .font(Typeface.micro)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 26)
+        .background(Theme.pill.opacity(0.4))
+        .overlay(alignment: .top) { Separator() }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func toggleAssistant() {
+        withAnimation(Motion.enabled(Motion.overlay, reduce: reduceMotion)) {
+            app.codeAssistantOpen.toggle()
+        }
+    }
+
+    /// Nothing mounted and nothing to fall back on: the way in.
+    private var connectState: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            EmptyState(
+                icon: "folder",
+                title: "No workspace mounted",
+                detail: "Open a folder to browse and edit it in place."
+            )
+
+            if !app.recentWorkspaces.isEmpty {
+                Card(padding: 12, spacing: 8) {
+                    CardHeader(title: "Recent workspaces")
+                    CardContent(spacing: 1) {
+                        ForEach(app.recentWorkspaces, id: \.self) { path in
+                            SourceRow(selected: false) {
+                                app.mountWorkspace(path)
+                            } content: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: "folder")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.muted)
+                                    Text((path as NSString).lastPathComponent)
+                                        .font(Typeface.ui)
+                                        .foregroundStyle(Theme.bodyText)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text((path as NSString).deletingLastPathComponent)
+                                        .font(Typeface.micro)
+                                        .foregroundStyle(Theme.muted)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            AprilButton(variant: .secondary, title: "Open Folder…", systemImage: "folder.badge.plus") {
+                app.pickWorkspace()
+            }
+
+            if let notice = app.workspaceNotice {
+                Text(notice)
+                    .font(Typeface.ui)
+                    .foregroundStyle(Theme.ink)
+            }
+        }
+        .frame(maxWidth: 420, alignment: .leading)
+    }
+
+}
+
+/// The docked editor assistant. Non-modal: it never traps focus, Escape closes
+/// it, and every reply keeps its own apply actions.
+struct CodeAssistantPanel: View {
+    @Environment(AppState.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var prompt = ""
+    @FocusState private var promptFocused: Bool
+
+    private var contextLabel: String {
+        let name = app.codePane.split(separator: "/").last.map(String.init) ?? "no file"
+        return app.selectedCode().isEmpty ? "\(name) · whole file" : "\(name) · selection"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Separator()
+            header
+            transcript
+            composer
+        }
+        .background(Theme.card)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Code assistant")
+        .onExitCommand(perform: close)
+        .task { promptFocused = true }
+    }
+
+    private var header: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.accent)
+                .accessibilityHidden(true)
+            MicroLabel(text: "Code assistant")
+            Text(contextLabel)
+                .font(Typeface.micro)
+                .foregroundStyle(Theme.muted)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 6)
+            if !app.codeAssistant.isEmpty {
+                Button("Clear") {
+                    app.codeAssistant.removeAll()
+                    app.codeAssistantError = nil
+                }
+                .font(Typeface.micro)
+                .foregroundStyle(Theme.accent)
+                .buttonStyle(.plain)
+                .focusRing().actionTarget()
+                .accessibilityLabel("Clear assistant conversation")
+            }
+            ChromeIconButton(system: "xmark", help: "Close code assistant", size: 24, action: close)
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .frame(height: 38)
+    }
+
+    private var transcript: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if app.codeAssistant.isEmpty {
+                    Text("Ask for a change, an explanation, or a fix. The open file and any selected text go with the question.")
+                        .font(Typeface.ui)
+                        .foregroundStyle(Theme.muted)
+                }
+                ForEach(app.codeAssistant) { message in
+                    CodeAssistantMessage(message: message)
+                }
+                if app.codeAssistantBusy {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Thinking…")
+                            .font(Typeface.ui)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    .accessibilityLabel("Assistant is thinking")
+                }
+                if let error = app.codeAssistantError {
+                    Text(error)
+                        .font(Typeface.ui)
+                        .foregroundStyle(Theme.ink)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .purpleScrollBar()
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private var composer: some View {
+        HStack(spacing: 8) {
+            TextField("Ask about this code…", text: $prompt)
+                .textFieldStyle(.plain)
+                .font(Typeface.ui)
+                .focused($promptFocused)
+                .onSubmit(send)
+                .accessibilityLabel("Ask the code assistant")
+                .fieldStyle()
+            AprilButton(
+                variant: .primary,
+                size: .xs,
+                title: "Send",
+                isDisabled: prompt.trimmingCharacters(in: .whitespaces).isEmpty || app.codeAssistantBusy
+            ) {
+                send()
+            }
+            .keyboardShortcut(.return, modifiers: .command)
+        }
+        .padding(12)
+        .overlay(alignment: .top) { Separator() }
+    }
+
+    private func send() {
+        let question = prompt
+        guard !question.trimmingCharacters(in: .whitespaces).isEmpty, !app.codeAssistantBusy else { return }
+        prompt = ""
+        Task { await app.askCode(question) }
+    }
+
+    private func close() {
+        withAnimation(Motion.enabled(Motion.overlay, reduce: reduceMotion)) {
+            app.codeAssistantOpen = false
+        }
+    }
+}
+
+private struct CodeAssistantMessage: View {
+    @Environment(AppState.self) private var app
+    let message: CodeMessage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(message.role == .user ? "You" : "Assistant")
+                .font(Typeface.overline)
+                .foregroundStyle(message.role == .user ? Theme.muted : Theme.accent)
+
+            if message.role == .assistant {
+                MarkdownView(text: message.text, measure: nil)
+            } else {
+                Text(message.text)
+                    .font(Typeface.ui)
+                    .foregroundStyle(Theme.bodyText)
+                    .textSelection(.enabled)
+            }
+
+            if message.role == .assistant {
+                HStack(spacing: 12) {
+                    applyButton("Copy") { app.copy(message.text) }
+                    applyButton("Insert") { app.applyCode(message.text, replaceSelection: false) }
+                    applyButton("Replace selection") { app.applyCode(message.text, replaceSelection: true) }
+                        .disabled(app.codeSelection.length == 0)
                 }
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(message.role == .user ? "You asked" : "Assistant replied")
+    }
+
+    private func applyButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(Typeface.micro)
+            .foregroundStyle(Theme.accent)
+            .buttonStyle(.plain)
+            .focusRing()
+            .actionTarget()
+    }
+}
+
+/// The editable code surface. `NSTextView` gives undo, selection and IME for
+/// free; Command-S is intercepted here so saving works from the keyboard even
+/// when the toolbar button is gone.
+private struct CodeEditor: NSViewRepresentable {
+    @Binding var text: String
+    @Binding var selection: NSRange
+    var label: String
+    var fontSize: Double
+    var editable: Bool
+    var onSave: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+
+        let textView = EditorTextView()
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isContinuousSpellCheckingEnabled = false
+        textView.isAutomaticLinkDetectionEnabled = false
+        textView.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        textView.textColor = .labelColor
+        textView.drawsBackground = false
+        textView.textContainerInset = NSSize(width: 14, height: 12)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.string = text
+        textView.isEditable = editable
+        textView.setAccessibilityLabel(label)
+        textView.setAccessibilityHelp("Command-S saves. Edits stay unsaved until you save.")
+        textView.onSave = onSave
+        textView.delegate = context.coordinator
+
+        scroll.documentView = textView
+        PurpleScrollBar.attach(to: scroll)
+        context.coordinator.textView = textView
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let textView = scroll.documentView as? EditorTextView else { return }
+        context.coordinator.parent = self
+        textView.onSave = onSave
+        textView.isEditable = editable
+        textView.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        textView.setAccessibilityLabel(label)
+        guard textView.string != text else { return }
+        let restore = selection
+        textView.string = text
+        let length = (text as NSString).length
+        guard restore.location != NSNotFound, restore.location <= length else {
+            textView.setSelectedRange(NSRange(location: length, length: 0))
+            return
+        }
+        textView.setSelectedRange(
+            NSRange(location: restore.location, length: min(restore.length, length - restore.location))
+        )
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: CodeEditor
+        weak var textView: NSTextView?
+
+        init(_ parent: CodeEditor) {
+            self.parent = parent
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            parent.text = textView.string
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            parent.selection = textView.selectedRange()
+        }
+    }
+}
+
+private final class EditorTextView: NSTextView {
+    var onSave: (() -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           event.charactersIgnoringModifiers == "s" {
+            onSave?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 }
 
@@ -1846,14 +1577,24 @@ struct CodeRail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             SourceGroupHeader(text: "Workspace") {
-                Text("read-only")
+                if app.workspacePath.isEmpty {
+                    connectButton
+                } else {
+                    workspaceMenu
+                }
+            }
+            if !app.workspaceLabel.isEmpty {
+                Text(app.workspaceLabel)
                     .font(Typeface.micro)
                     .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 6)
+                    .help(app.workspacePath)
             }
             ForEach(app.files) { file in
-                FileNodeView(file: file, selected: app.codePane) { path in
-                    app.codePane = path
-                }
+                FileNodeView(file: file, selected: app.codePane)
             }
             if app.files.isEmpty {
                 Text("No files mounted")
@@ -1864,23 +1605,74 @@ struct CodeRail: View {
             }
         }
     }
+
+    private var connectButton: some View {
+        Button {
+            app.pickWorkspace()
+        } label: {
+            Image(systemName: "folder.badge.plus")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(Theme.accent)
+                .frame(width: 18, height: 18)
+                .background(Circle().fill(Theme.accent.opacity(0.12)))
+                .overlay(
+                    Circle().strokeBorder(Theme.accent.opacity(0.35), lineWidth: 0.75)
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .focusRing()
+        .actionTarget()
+        .help("Open a workspace folder")
+        .accessibilityLabel("Open a workspace folder")
+    }
+
+    private var workspaceMenu: some View {
+        Menu {
+            Button("New File…") { app.beginCodePrompt(.newFile) }
+            Button("New Folder…") { app.beginCodePrompt(.newFolder) }
+            Button("Paste") { app.pasteCode() }
+                .disabled(app.fileClipboard == nil)
+            Divider()
+            WorkspaceCommands()
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Workspace actions")
+        .accessibilityLabel("Workspace actions")
+    }
 }
 
-private enum CodeMode: Hashable { case diff, source }
-
 private struct FileNodeView: View {
+    @Environment(AppState.self) private var app
     let file: WorkspaceFile
     let selected: String
-    let onSelect: (String) -> Void
     @State private var open = true
+
+    private var dirty: Bool { app.codeDirty.contains(file.path) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            SourceRow(selected: !file.isDirectory && selected == file.path) {
+            SourceRow(
+                selected: !file.isDirectory && selected == file.path,
+                accessibilityValue: file.isDirectory
+                    ? (open ? "folder, expanded" : "folder, collapsed")
+                    : (dirty ? "file, unsaved changes" : "file")
+            ) {
                 if file.isDirectory {
                     open.toggle()
+                    app.codeFolder = file.path
                 } else {
-                    onSelect(file.path)
+                    app.codePane = file.path
+                    app.codeFolder = (file.path as NSString).deletingLastPathComponent
+                    app.codeSelection = NSRange(location: 0, length: 0)
                 }
             } content: {
                 HStack(spacing: 5) {
@@ -1903,91 +1695,41 @@ private struct FileNodeView: View {
                         .foregroundStyle(selected == file.path ? Theme.ink : Theme.bodyText)
                         .lineLimit(1)
                     Spacer()
+                    if dirty {
+                        Circle()
+                            .fill(Theme.accent)
+                            .frame(width: 5, height: 5)
+                            .accessibilityHidden(true)
+                    }
                 }
             }
+            .contextMenu { contextMenu }
 
             if file.isDirectory, open {
                 ForEach(file.children) { child in
-                    FileNodeView(file: child, selected: selected, onSelect: onSelect)
+                    FileNodeView(file: child, selected: selected)
                         .padding(.leading, 11)
                 }
             }
         }
     }
-}
 
-private struct DiffRow: View {
-    let line: DiffLine
-    let number: Int
-    let commented: Bool
-    let onComment: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        HStack(spacing: 0) {
-            Text("\(number)")
-                .font(Typeface.meta)
-                .foregroundStyle(Theme.muted)
-                .frame(width: 30, alignment: .trailing)
-                .padding(.trailing, 8)
-
-            Text(prefix)
-                .font(Typeface.meta)
-                .foregroundStyle(color)
-                .frame(width: 12, alignment: .leading)
-
-            Text(line.text.isEmpty ? " " : line.text)
-                .font(Typeface.meta)
-                .foregroundStyle(line.kind == .header ? Theme.muted : Theme.bodyText)
-                .textSelection(.enabled)
-            Spacer(minLength: 4)
-
-            if hovering || commented {
-                Button(action: onComment) {
-                    Image(systemName: commented ? "bubble.left.fill" : "bubble.left")
-                        .font(.system(size: 12))
-                        .foregroundStyle(commented ? Theme.accent : Theme.muted)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .focusRing().actionTarget()
-                .accessibilityLabel("Comment on line \(number)")
-                .padding(.trailing, 4)
+    @ViewBuilder
+    private var contextMenu: some View {
+        if file.isDirectory {
+            Button("New File…") { app.beginCodePrompt(.newFile, in: file.path) }
+            Button("New Folder…") { app.beginCodePrompt(.newFolder, in: file.path) }
+            Button("Paste Into Folder") {
+                app.codeFolder = file.path
+                app.pasteCode()
             }
+            .disabled(app.fileClipboard == nil)
+            Divider()
         }
-        .frame(height: 22)
-        .background(background)
-        .onHover { hovering = $0 }
-        .contextMenu {
-            Button("Comment on line \(number)", action: onComment)
-        }
-    }
-
-    private var prefix: String {
-        switch line.kind {
-        case .addition: "+"
-        case .removal: "−"
-        case .header: "@"
-        case .context: " "
-        }
-    }
-
-    private var color: Color {
-        switch line.kind {
-        case .addition: Theme.accent
-        case .removal: Theme.ink
-        case .header: Theme.muted
-        case .context: Theme.muted
-        }
-    }
-
-    private var background: Color {
-        switch line.kind {
-        case .addition: Theme.accent.opacity(0.07)
-        case .removal: Theme.ink.opacity(0.06)
-        case .header: Theme.pill.opacity(0.5)
-        case .context: .clear
-        }
+        Button("Cut") { app.cutCode(file.path) }
+        Button("Copy") { app.copyCode(file.path) }
+        Button("Rename…") { app.beginCodePrompt(.rename, target: file.path) }
+        Divider()
+        Button("Move to Trash", role: .destructive) { app.codeDeleteTarget = file.path }
     }
 }

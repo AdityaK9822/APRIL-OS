@@ -29,7 +29,7 @@ from april.body import (
 )
 from april.body import limbs as limb_registry
 from april.config import Settings
-from april.events import EventBus, ErrorEvent, FileSink, LogEvent, Logger
+from april.events import EventBus, ErrorEvent, FileSink, LogEvent, Logger, session_scope
 from april.learning import (
     DeviceTarget,
     DryProposer,
@@ -65,6 +65,7 @@ from april.tools import (
     McpSource,
     PluginCatalog,
     ProcessSubagentRunner,
+    QuestionSource,
     SkillLoader,
     SkillsSource,
     SubagentManager,
@@ -83,6 +84,9 @@ from april.tools import (
     validate_server,
 )
 from april.tools.mcp.client import HttpConnection
+from april.tools.builtin.web import WebSearchTool
+from april.tools.builtin.images import ImageTool
+from april.tools.builtin.browser import BrowserTool
 
 FAKE_MCP = r'''
 import json
@@ -225,6 +229,20 @@ def _check_events() -> None:
     assert len(bus.get_history()) == 10
     print("ok: ring buffer")
 
+    # Every event carries the chat it came from; history can be read per chat.
+    with session_scope("chat-a"):
+        scoped = bus.emit("log", LogEvent(level="INFO", source="t", message="scoped"))
+    untagged = bus.emit("log", LogEvent(level="INFO", source="t", message="plain"))
+    assert scoped.session_id == "chat-a"
+    assert untagged.session_id == ""
+    assert bus.get_history(session_id="chat-a") == [scoped]
+    assert bus.get_history(session_id="chat-b") == []
+    assert untagged in bus.get_history(session_id="")
+    from april.api.serialize import event_to_dict
+
+    assert event_to_dict(scoped)["session_id"] == "chat-a"
+    print("ok: event session scope")
+
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "april.log")
         FileSink(path).attach(bus)
@@ -310,6 +328,194 @@ def _check_tools() -> None:
         assert not escape.ok
         print("ok: builtin tools")
 
+        assert builtin.dispatch(
+            "write_file", {"path": "b.txt", "content": "one\ntwo\nthree\n"}
+        ).ok
+        paged = builtin.dispatch("read_file", {"path": "b.txt", "offset": 2, "limit": 1})
+        assert paged.ok and paged.content == "two"
+        (tmp_path / "bin.dat").write_bytes(b"\x00\x01")
+        assert not builtin.dispatch("read_file", {"path": "bin.dat"}).ok
+
+        assert builtin.dispatch(
+            "edit", {"path": "a.txt", "old_string": "hello", "new_string": "hi"}
+        ).ok
+        assert builtin.dispatch("read_file", {"path": "a.txt"}).content == "hi"
+        assert not builtin.dispatch(
+            "edit", {"path": "a.txt", "old_string": "nope", "new_string": "x"}
+        ).ok
+        assert builtin.dispatch(
+            "write_file", {"path": "dup.txt", "content": "aa"}
+        ).ok
+        assert not builtin.dispatch(
+            "edit", {"path": "dup.txt", "old_string": "a", "new_string": "b"}
+        ).ok
+        assert builtin.dispatch(
+            "edit",
+            {"path": "dup.txt", "old_string": "a", "new_string": "b", "replace_all": True},
+        ).ok
+        assert builtin.dispatch("read_file", {"path": "dup.txt"}).content == "bb"
+
+        (tmp_path / "pkg").mkdir()
+        (tmp_path / "pkg" / "mod.py").write_text(
+            "import os\nNEEDLE = 1\n", encoding="utf-8"
+        )
+        assert "pkg/mod.py" in builtin.dispatch("glob", {"pattern": "**/*.py"}).content
+        outside_name = f"april-escape-{tmp_path.name}.txt"
+        (tmp_path.parent / outside_name).write_text("x", encoding="utf-8")
+        escaped = builtin.dispatch("glob", {"pattern": "../april-escape-*.txt"})
+        assert "april-escape-" not in escaped.content
+        found = builtin.dispatch("grep", {"pattern": "NEEDLE", "include": "*.py"})
+        assert found.ok and "pkg/mod.py:2:" in found.content
+        assert builtin.dispatch("grep", {"pattern": "^import", "path": "pkg"}).ok
+        insensitive = builtin.dispatch(
+            "grep", {"pattern": "needle", "case_sensitive": False}
+        )
+        assert insensitive.ok and "pkg/mod.py" in insensitive.content
+        assert builtin.dispatch("grep", {"pattern": "zzz-not-there"}).content == "no matches"
+
+        class WebHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b"<html><body><h1>Hello web</h1><script>bad()</script></body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), WebHandler)
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            page = builtin.dispatch(
+                "webfetch", {"url": f"http://127.0.0.1:{server.server_port}/"}
+            )
+            assert page.ok and "Hello web" in page.content and "bad()" not in page.content
+        finally:
+            server.shutdown()
+            server.server_close()
+        assert not builtin.dispatch("webfetch", {"url": "file:///etc/passwd"}).ok
+        print("ok: file search + web fetch")
+
+        code = Toolset([builtin])
+        ran = code.dispatch(
+            "execute", {"code": "print(tools.call('read_file', path='a.txt'))"}
+        )
+        assert ran.ok and "hi" in ran.content
+        failed = code.dispatch("execute", {"code": "raise ValueError('boom')"})
+        assert not failed.ok and "boom" in failed.content
+        loop = code.dispatch("execute", {"code": "tools.call('execute', code='1')"})
+        assert not loop.ok
+        slow = code.dispatch("execute", {"code": "while True: pass", "timeout": 1})
+        assert not slow.ok and "timed out" in slow.content
+        print("ok: code mode")
+
+        class SearchHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps(
+                    {
+                        "results": [
+                            {
+                                "title": "Alpha",
+                                "url": "https://a.example",
+                                "content": "first hit",
+                            },
+                            {
+                                "title": "Beta",
+                                "url": "https://b.example",
+                                "content": "second hit",
+                            },
+                        ]
+                    }
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        search_server = HTTPServer(("127.0.0.1", 0), SearchHandler)
+        Thread(target=search_server.serve_forever, daemon=True).start()
+        try:
+            search = WebSearchTool(
+                search_url=f"http://127.0.0.1:{search_server.server_port}"
+            )
+            assert search.enabled
+            hits = search.dispatch({"query": "alpha"})
+            assert (
+                hits.ok
+                and "Alpha" in hits.content
+                and "https://b.example" in hits.content
+            )
+            assert not search.dispatch({"query": ""}).ok
+        finally:
+            search_server.shutdown()
+            search_server.server_close()
+        assert not WebSearchTool(search_url="").enabled
+        print("ok: web search")
+
+        class FakeImages:
+            def generate(self, prompt, size="1024x1024"):
+                assert prompt == "a bracket" and size
+                return b"\x89PNG\r\n\x1a\nfake"
+
+        image_tool = ImageTool(FakeImages(), workspace=tmp_path)
+        assert image_tool.enabled
+        made = image_tool.dispatch({"prompt": "a bracket", "path": "art/out.png"})
+        assert made.ok and "art/out.png" in made.content
+        assert (tmp_path / "art" / "out.png").read_bytes().startswith(b"\x89PNG")
+        assert not image_tool.dispatch(
+            {"prompt": "a bracket", "path": "../escape.png"}
+        ).ok
+        assert not ImageTool(None, workspace=tmp_path).enabled
+        print("ok: image generation")
+
+        bus = EventBus()
+        asked: dict = {}
+        questions = QuestionSource(bus, timeout=5)
+
+        def auto_answer(event):
+            asked.update(event.payload)
+            questions.answer(event.payload["id"], "beta")
+
+        bus.subscribe("question.request", auto_answer)
+        reply = questions.dispatch(
+            "question",
+            {
+                "question": "pick",
+                "options": [{"label": "alpha"}, {"label": "beta"}],
+            },
+        )
+        assert reply.ok and reply.content == "beta"
+        assert asked["options"][1]["label"] == "beta"
+        assert not QuestionSource(None, timeout=0.05).dispatch(
+            "question", {"question": "anyone?"}
+        ).ok
+        print("ok: question tool")
+
+        assert BrowserTool(workspace=tmp_path, enabled=False).schemas() == []
+        assert (
+            BrowserTool(workspace=tmp_path, enabled=False).dispatch(
+                "browser_open", {"url": "https://example.com"}
+            )
+            is None
+        )
+        options = BrowserTool(
+            workspace=tmp_path,
+            enabled=True,
+            profile=str(tmp_path / "profile"),
+            headless=True,
+            slow_mo=150,
+            channel="",
+        )._launch_options()
+        assert options["headless"] is True and options["slow_mo"] == 150
+        assert options["viewport"] == {"width": 1200, "height": 780}
+        assert options["user_data_dir"] == str(tmp_path / "profile")
+        assert "channel" not in options
+        print("ok: browser hides without playwright + viewer options")
+
         user_skills = tmp_path / "user_skills"
         module_skills = tmp_path / "module_skills"
         (user_skills / "ui").mkdir(parents=True)
@@ -346,7 +552,15 @@ def _check_tools() -> None:
         skills = SkillsSource(loader, {"learning"})
         assert "load_skill" in {schema.name for schema in skills.schemas()}
         assert "Use grids" in skills.dispatch("load_skill", {"name": "ui"}).content
-        print("ok: skills + scope + symlink")
+        assert "ui" in skills.context()
+        loader.set_enabled("ui", False)
+        assert not loader.load("ui").enabled
+        assert "ui" not in skills.context()
+        assert not skills.dispatch("load_skill", {"name": "ui"}).ok
+        loader.set_enabled("ui", True)
+        assert loader.load("ui").enabled
+        assert skills.dispatch("load_skill", {"name": "ui"}).ok
+        print("ok: skills + scope + symlink + toggle")
 
         blocking = HookRunner(
             HookSet(
@@ -450,6 +664,7 @@ def _check_tools() -> None:
         subagents = SubagentsSource([profile], runner)
         delegated = subagents.dispatch("run_subagent", {"name": "writer", "task": "write"})
         assert delegated.ok and delegated.content == "done"
+        assert SubagentsSource([], runner).schemas() == []
         print("ok: subagents")
 
         registry = McpRegistry(tmp_path / "mcp_servers.json")
@@ -476,7 +691,19 @@ def _check_tools() -> None:
             schema.name for schema in toolset.schemas()
         }
         assert not toolset.dispatch("nope", {}).ok
-        print("ok: toolset aggregation")
+        toolset.set_enabled("shell_execute", False)
+        assert "shell_execute" not in {schema.name for schema in toolset.schemas()}
+        assert "shell_execute" in {schema.name for schema in toolset.all_schemas()}
+        assert not toolset.dispatch("shell_execute", {"command": "echo hi"}).ok
+        toolset.set_enabled("shell_execute", True)
+        assert toolset.dispatch("shell_execute", {"command": "echo hi"}).ok
+        state = tmp_path / "tools.json"
+        persisted = Toolset([BuiltinSource(workspace=tmp_path)], state_path=state)
+        persisted.set_enabled("shell_execute", False)
+        assert "shell_execute" in Toolset(
+            [BuiltinSource(workspace=tmp_path)], state_path=state
+        ).disabled
+        print("ok: toolset aggregation + toggles")
 
         unconfirmed = skills.dispatch(
             "create_skill",
@@ -679,9 +906,26 @@ def _check_learning() -> None:
 
     model = FakeModel([ChatReply(text='{"entries": ["engine fact"]}')])
     library = InMemoryLessonStore()
-    engine = Engine(MemoryTarget(store), model, "test", library=library, k=1)
+    stages: list[tuple[str, dict]] = []
+    engine = Engine(
+        MemoryTarget(store),
+        model,
+        "test",
+        library=library,
+        k=1,
+        on_stage=lambda stage, meta: stages.append((stage, meta)),
+    )
     lesson = engine.run(Trace(evidence="the user said engine fact"))
     assert lesson and lesson.score == 1.0
+    assert [stage for stage, _ in stages] == [
+        "propose",
+        "validate",
+        "evaluate",
+        "commit",
+        "done",
+    ]
+    assert all(meta.get("k") == 1 for stage, meta in stages if stage in {"propose", "validate", "evaluate"})
+    assert stages[-1][1].get("ok") is True
     assert "engine fact" in target.read()["entries"]
     assert library.lessons() and library.lessons()[0].target == "memory"
 
@@ -1241,6 +1485,11 @@ def _check_runtime() -> None:
             base_identity="BASE",
         )
         assert runtime.respond("hi", "s1") == "hello"
+        # The turn's events belong to s1 and to no other chat.
+        s1_events = bus.get_history(session_id="s1")
+        assert any(e.event_type == "status" for e in s1_events)
+        assert all(e.session_id == "s1" for e in s1_events)
+        assert bus.get_history(session_id="s2") == []
         assert base_model.requests[0].messages[0]["content"].startswith("BASE")
         assert len(memory.history("s1")) == 2
         assert any(event.event_type == "message.done" for event in bus.get_history())
@@ -1272,6 +1521,36 @@ def _check_runtime() -> None:
         )
         usage_runtime.respond("hi", "u1")
         assert usage_runtime.usage["total_tokens"] == 15
+
+        # Streamed thinking: every chunk accumulates into one snapshot, the step
+        # closes with `done`, and the trace still reaches reflection memory.
+        thinking_bus = EventBus()
+        thinking_model = FakeModel(
+            [ChatReply(text="hello", reasoning="checked the body before answering")]
+        )
+        thinking_runtime = Runtime(
+            thinking_model,
+            "test",
+            InMemoryMemoryStore(),
+            persona,
+            Toolset([BuiltinSource(workspace=tmp)]),
+            thinking_bus,
+            FakeDevices(),
+        )
+        assert thinking_runtime.respond("hi", "t1") == "hello"
+        snapshots = thinking_bus.get_history("thinking")
+        assert snapshots and snapshots[-1].payload.done
+        assert snapshots[-1].payload.text == "checked the body before answering"
+        assert thinking_runtime._reflections(1)[0].content["text"] == (
+            "checked the body before answering"
+        )
+        # The trace rides the stored reply, so a restored chat keeps its steps.
+        stored = thinking_runtime.memory.history("t1")[-1]
+        assert stored["trace"][0]["title"].startswith(("Recalled", "No memories"))
+        assert stored["trace"][1]["title"] == "Asking test"
+        assert stored["trace"][-1]["title"] == "Replied"
+        assert stored["trace"][1]["thinking"] == "checked the body before answering"
+        assert stored["trace"][0]["at"]
 
         extraction_model = FakeModel(
             [
@@ -1388,6 +1667,7 @@ def _check_api_pure() -> None:
     assert row["payload"]["content"] == "hi"
     payload = session_payload("s", [{"role": "user", "content": "x"}])
     assert payload["messages"][0]["content"] == "x"
+    assert payload["messages"][0]["trace"] == []
     print("ok: api serialization")
 
 

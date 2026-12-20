@@ -15,6 +15,8 @@ class SubagentsSource:
         self.runner = runner
 
     def schemas(self) -> list[ToolSchema]:
+        if not self.profiles:
+            return []
         return [
             ToolSchema(
                 name="run_subagent",

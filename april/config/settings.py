@@ -24,6 +24,7 @@ class Settings:
     judge_model: str = ""
     judge_base_url: str = ""
     judge_api_key: str = ""
+    image_model: str = ""
     passive_learning: bool = False
 
     @classmethod
@@ -47,6 +48,7 @@ class Settings:
             judge_model=os.getenv("APRIL_JUDGE_MODEL", "").strip(),
             judge_base_url=os.getenv("APRIL_JUDGE_BASE_URL", "").strip(),
             judge_api_key=os.getenv("APRIL_JUDGE_API_KEY", "").strip(),
+            image_model=os.getenv("APRIL_IMAGE_MODEL", "").strip(),
             passive_learning=os.getenv("APRIL_PASSIVE_LEARNING", "").strip().lower()
             in ("1", "true", "yes", "on"),
         )

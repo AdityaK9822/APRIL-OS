@@ -118,6 +118,8 @@ class SkillsSource:
             skill = self.loader.load(str(args.get("name") or ""), self.active_modules)
             if skill is None:
                 return ToolResult(False, f"Error: unknown skill {args.get('name')!r}")
+            if not skill.enabled:
+                return ToolResult(False, f"Error: skill {skill.name!r} is disabled.")
             return ToolResult(True, skill.text)
         if name == "create_skill":
             return _result(
@@ -161,7 +163,11 @@ class SkillsSource:
         return None
 
     def context(self) -> str:
-        skills = self.loader.discover(self.active_modules)
+        skills = [
+            skill
+            for skill in self.loader.discover(self.active_modules)
+            if skill.enabled
+        ]
         if not skills:
             return ""
         lines = [

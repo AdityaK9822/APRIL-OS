@@ -7,6 +7,15 @@ struct SSEMessage {
     var data: String
 }
 
+/// One row from the runtime's `/api/events/history` replay ring.
+struct EventHistoryRow {
+    var type: String
+    var payload: [String: Any]
+    var id: String
+    var date: Date
+    var sessionId: String = ""
+}
+
 enum ChatStreamEvent {
     case started
     case phase(String)
@@ -67,6 +76,16 @@ private struct MessageRow: Decodable {
     let role: String
     let content: String
     let created_at: String?
+    let trace: [TraceRow]?
+}
+
+/// One persisted step of a turn, so a restored chat keeps its disclosure.
+private struct TraceRow: Decodable {
+    let title: String
+    let detail: String?
+    let thinking: String?
+    let seconds: Double?
+    let at: String?
 }
 
 private struct SessionCreated: Decodable {
@@ -88,6 +107,8 @@ private struct ToolsEnvelope: Decodable {
 private struct ToolRow: Decodable {
     let name: String
     let description: String?
+    let source: String?
+    let enabled: Bool?
 }
 
 private struct SkillsEnvelope: Decodable {
@@ -99,11 +120,7 @@ private struct SkillRow: Decodable {
     let name: String
     let description: String?
     let scope: String?
-}
-
-private struct SkillDetailEnvelope: Decodable {
-    let body: String
-    let text: String
+    let enabled: Bool?
 }
 
 // MARK: Body (limb registry)
@@ -214,6 +231,10 @@ private struct WorkflowIntakeRow: Decodable {
     let path: String?
 }
 
+private struct CodeAssistRow: Decodable {
+    let reply: String
+}
+
 private struct ReflectionEnvelope: Decodable {
     let records: [ReflectionRow]
 }
@@ -223,6 +244,43 @@ private struct ReflectionRow: Decodable {
     let admitted: Bool?
     let reason: String?
     let lessons: [String]?
+}
+
+private struct QuestionsEnvelope: Decodable {
+    let available: Bool
+    let questions: [QuestionRow]
+}
+
+private struct QuestionRow: Decodable {
+    let id: String
+    let header: String?
+    let question: String
+    let options: [QuestionOptionRow]?
+    let multiple: Bool?
+}
+
+private struct QuestionOptionRow: Decodable {
+    let label: String
+    let description: String?
+}
+
+private struct QuestionAck: Decodable {
+    let status: String
+}
+
+private struct BrowserStatusRow: Decodable {
+    let available: Bool
+    let open: Bool
+    let url: String
+    let title: String
+    let width: Int
+    let height: Int
+    let lastAction: String
+
+    enum CodingKeys: String, CodingKey {
+        case available, open, url, title, width, height
+        case lastAction = "last_action"
+    }
 }
 
 private struct IntakeRecord: Decodable {
@@ -403,6 +461,21 @@ final class AprilRuntimeClient {
 
     // MARK: Learning intake
 
+    /// One-shot editor assistant. The file (and selection) ride the request; the
+    /// reply is prose plus, when it proposes a change, one fenced block.
+    func codeAssist(path: String, content: String, selection: String, instruction: String) async throws -> String {
+        let row: CodeAssistRow = try await post(
+            "/api/code/assist",
+            json: [
+                "instruction": instruction,
+                "path": path,
+                "content": content,
+                "selection": selection,
+            ]
+        )
+        return row.reply
+    }
+
     func sendToLearning(sessionID: String) async throws -> IntakeDecision {
         let envelope: IntakeEnvelope = try await post(
             "/api/learning/intake/session", json: ["session_ids": [sessionID]]
@@ -471,25 +544,81 @@ final class AprilRuntimeClient {
         )
     }
 
+    /// The runtime's replay ring, used to seed one chat's log on launch or when
+    /// it is opened. Chat content is excluded server-side to keep the payload
+    /// small; `sessionID` keeps another chat's events out.
+    func fetchEventHistory(
+        limit: Int = 200,
+        sessionID: String? = nil
+    ) async throws -> [EventHistoryRow] {
+        let excluded = ["message.delta", "message.start", "message.done", "thinking"]
+            .map { "exclude=\($0)" }
+            .joined(separator: "&")
+        var path = "/api/events/history?limit=\(limit)&\(excluded)"
+        if let sessionID, !sessionID.isEmpty {
+            let safe = sessionID.addingPercentEncoding(
+                withAllowedCharacters: CharacterSet(
+                    charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
+                )
+            ) ?? sessionID
+            path += "&session_id=\(safe)"
+        }
+        let (data, _) = try await request(path: path, method: "GET", body: nil)
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = object["events"] as? [[String: Any]] else { return [] }
+        return rows.compactMap { row in
+            guard let type = row["type"] as? String else { return nil }
+            return EventHistoryRow(
+                type: type,
+                payload: row["payload"] as? [String: Any] ?? [:],
+                id: row["id"] as? String ?? "",
+                date: Self.date(row["timestamp"] as? String),
+                sessionId: row["session_id"] as? String ?? ""
+            )
+        }
+    }
+
     func fetchTools() async throws -> [ToolItem] {
         let envelope: ToolsEnvelope = try await get("/api/tools")
-        return envelope.tools.map { ToolItem(name: $0.name, description: $0.description ?? "") }
+        return envelope.tools.map {
+            ToolItem(
+                name: $0.name,
+                description: $0.description ?? "",
+                source: $0.source ?? "builtin",
+                enabled: $0.enabled ?? true
+            )
+        }
+    }
+
+    func setToolEnabled(name: String, enabled: Bool) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["enabled": enabled])
+        _ = try await request(
+            path: "/api/tools/\(Self.pathSegment(name))",
+            method: "PATCH",
+            body: body
+        )
     }
 
     func fetchSkills() async throws -> (skills: [SkillItem], root: String) {
         let envelope: SkillsEnvelope = try await get("/api/skills")
         let skills = envelope.skills.map {
-            SkillItem(name: $0.name, description: $0.description ?? "", scope: $0.scope ?? "")
+            SkillItem(
+                name: $0.name,
+                description: $0.description ?? "",
+                scope: $0.scope ?? "",
+                enabled: $0.enabled ?? true
+            )
         }
         return (skills, envelope.root ?? "")
     }
 
-    func fetchSkillText(name: String) async throws -> String {
-        let safe = name.addingPercentEncoding(
-            withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
-        ) ?? name
-        let envelope: SkillDetailEnvelope = try await get("/api/skills/\(safe)")
-        return envelope.body.isEmpty ? envelope.text : envelope.body
+    func setSkillEnabled(name: String, enabled: Bool) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["enabled": enabled])
+        _ = try await request(
+            path: "/api/skills/\(Self.pathSegment(name))",
+            method: "PATCH",
+            body: body
+        )
     }
 
     func fetchMCP() async throws -> [MCPServerItem] {
@@ -517,6 +646,11 @@ final class AprilRuntimeClient {
 
     func deleteMCP(id: String) async throws {
         _ = try await request(path: "/api/mcp/servers/\(id)", method: "DELETE", body: nil)
+    }
+
+    func setMCPEnabled(id: String, enabled: Bool) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["enabled": enabled])
+        _ = try await request(path: "/api/mcp/servers/\(id)", method: "PATCH", body: body)
     }
 
     func testMCP(id: String) async throws -> String {
@@ -738,6 +872,12 @@ final class AprilRuntimeClient {
 
     // MARK: HTTP plumbing
 
+    private static func pathSegment(_ value: String) -> String {
+        value.addingPercentEncoding(
+            withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
+        ) ?? value
+    }
+
     private func url(_ path: String) throws -> URL {
         guard let url = URL(string: path, relativeTo: URL(string: baseURL)) else {
             throw RuntimeClientError.badURL(path)
@@ -749,6 +889,96 @@ final class AprilRuntimeClient {
         let (data, response) = try await session.data(from: try url(path))
         try Self.validate(response, data)
         return try decoder.decode(T.self, from: data)
+    }
+
+    // MARK: Questions
+
+    func fetchQuestion() async throws -> RuntimeQuestion? {
+        let (data, _) = try await request(path: "/api/question", method: "GET", body: nil)
+        let envelope = try decoder.decode(QuestionsEnvelope.self, from: data)
+        guard let row = envelope.questions.first else { return nil }
+        return RuntimeQuestion(
+            id: row.id,
+            header: row.header ?? "",
+            question: row.question,
+            options: (row.options ?? []).map {
+                RuntimeQuestion.Option(label: $0.label, description: $0.description ?? "")
+            },
+            multiple: row.multiple ?? false
+        )
+    }
+
+    func answerQuestion(id: String, answer: String) async throws {
+        let _: QuestionAck = try await post(
+            "/api/question/\(id)",
+            json: ["answer": answer]
+        )
+    }
+
+    // MARK: Browser viewer
+
+    func fetchBrowserStatus() async throws -> BrowserStatus {
+        let (data, _) = try await request(
+            path: "/api/browser/status", method: "GET", body: nil
+        )
+        let row = try decoder.decode(BrowserStatusRow.self, from: data)
+        return BrowserStatus(
+            available: row.available,
+            open: row.open,
+            url: row.url,
+            title: row.title,
+            width: row.width,
+            height: row.height,
+            lastAction: row.lastAction
+        )
+    }
+
+    func fetchBrowserFrame(after: Int) async throws -> (id: Int, data: Data?)? {
+        let (data, response) = try await request(
+            path: "/api/browser/frame?after=\(after)", method: "GET", body: nil
+        )
+        guard let http = response as? HTTPURLResponse else { return nil }
+        if http.statusCode == 204 { return nil }
+        let id = Int(http.value(forHTTPHeaderField: "X-Frame-Id") ?? "") ?? 0
+        return (id, data.isEmpty ? nil : data)
+    }
+
+    func browserPrewarm() async throws {
+        try await browserPost("/api/browser/prewarm", json: [:])
+    }
+
+    func browserMouse(
+        event: String, x: Double, y: Double, deltaY: Double = 0
+    ) async throws {
+        try await browserPost(
+            "/api/browser/input",
+            json: ["type": "mouse", "event": event, "x": x, "y": y, "deltaY": deltaY]
+        )
+    }
+
+    func browserText(_ text: String) async throws {
+        try await browserPost("/api/browser/input", json: ["type": "text", "text": text])
+    }
+
+    func browserKey(_ key: String) async throws {
+        try await browserPost("/api/browser/input", json: ["type": "key", "key": key])
+    }
+
+    func browserNavigate(_ url: String) async throws {
+        try await browserPost("/api/browser/navigate", json: ["url": url])
+    }
+
+    func browserBack() async throws {
+        try await browserPost("/api/browser/back", json: [:])
+    }
+
+    func browserReload() async throws {
+        try await browserPost("/api/browser/reload", json: [:])
+    }
+
+    private func browserPost(_ path: String, json: [String: Any]) async throws {
+        let data = try JSONSerialization.data(withJSONObject: json)
+        _ = try await request(path: path, method: "POST", body: data)
     }
 
     private func post<T: Decodable>(_ path: String, json: [String: Any]) async throws -> T {
@@ -782,11 +1012,21 @@ final class AprilRuntimeClient {
 
     private static func messages(_ rows: [MessageRow]) -> [ChatMessage] {
         rows.map { row in
-            ChatMessage(
+            var message = ChatMessage(
                 role: row.role == "user" ? .user : .assistant,
                 text: row.content,
                 date: Self.date(row.created_at)
             )
+            message.steps = (row.trace ?? []).map { step in
+                TurnStep(
+                    title: step.title,
+                    detail: step.detail ?? "",
+                    thinking: step.thinking ?? "",
+                    thoughtSeconds: step.seconds ?? 0,
+                    date: Self.date(step.at)
+                )
+            }
+            return message
         }
     }
 

@@ -25,6 +25,9 @@ class Turn:
     session_id: str
     role: str
     content: str
+    # What the turn did, for the client's "Worked for …" disclosure: one dict per
+    # step ({title, detail, thinking, seconds}).
+    trace: list[dict] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

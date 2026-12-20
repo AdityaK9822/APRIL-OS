@@ -24,12 +24,13 @@ struct NewChatLanding: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.bottom, 24)
+            .purpleScrollBar()
         }
         .scrollIndicators(.hidden)
     }
 
     private var hero: some View {
-        VStack(spacing: 22) {
+        VStack(spacing: 18) {
             greeting
             ComposerView()
             starters
@@ -42,17 +43,22 @@ struct NewChatLanding: View {
 
     private var greeting: some View {
         VStack(spacing: 10) {
-            LogoMark(size: 80)
-            Text("APRIL · Embodied Local Runtime")
-                .font(Typeface.display)
-                .tracking(-0.56)
-                .foregroundStyle(Theme.ink)
-                .multilineTextAlignment(.center)
-            Text("A terminal that can reach the body: telemetry, lessons, tools, and the workspace.")
-                .font(Typeface.ui)
-                .foregroundStyle(Theme.muted)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 460)
+            LogoMark(size: 56)
+
+            VStack(spacing: 4) {
+                Text("A.P.R.I.L.")
+                    .font(Typeface.wordmark)
+                    .tracking(-0.4)
+                    .foregroundStyle(Theme.ink)
+                    .multilineTextAlignment(.center)
+                    .accessibilityLabel("APRIL")
+
+                Text("Adaptive Personal Reasoning & Interaction Layer")
+                    .font(Typeface.ui)
+                    .foregroundStyle(Theme.muted)
+                    .multilineTextAlignment(.center)
+                    .accessibilityLabel("Adaptive Personal Reasoning and Interaction Layer")
+            }
 
             if !app.runtime.isLive {
                 HStack(spacing: 6) {
@@ -109,4 +115,3 @@ struct LogoMark: View {
         }
     }
 }
-

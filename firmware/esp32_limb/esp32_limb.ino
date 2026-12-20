@@ -2,14 +2,19 @@
 // Three runtime states, chosen once and stored in NVS:
 //   config — nothing configured yet: the limb hosts its own AP `esp32-limb-XXXX`
 //            (WPA2) and serves a dashboard at http://192.168.4.1/ where a phone
-//            picks Serial or WiFi. This is the only state that hosts a network.
+//            picks Serial or WiFi.
 //   serial — USB NDJSON only, radio off.
-//   http   — the limb joins your network as a station (GET / = status, POST / =
-//            command JSON) and keeps answering on USB.
-// The AP is configuration-only: runtime never depends on it, so the host keeps
-// its own uplink (the LLM API does not travel through the limb). If a configured
-// network cannot be joined, the AP reopens after 25 s so a bad password or a
-// hidden SSID can be fixed from a phone instead of a reflash.
+//   http   — AP **and** station at the same time: the limb keeps hosting the
+//            same AP while it joins your network, so the phone that configured
+//            it is never dropped. Credentials apply live (no reboot); `/` is the
+//            JSON API for the network the station joined, `/config` is the
+//            dashboard, and the config API answers only clients on the AP
+//            subnet (192.168.4.x). NAPT is on, so AP clients can route through
+//            the joined network.
+// The AP is one radio with the station: it follows the station's channel, so a
+// client may re-associate once when the limb joins a network on another channel,
+// and both sides share airtime. Management/internet through the AP is not a
+// substitute for a dedicated repeater.
 // The PINS table below is the device-side trust boundary: a pin not listed is
 // never driven, whatever the command says. Requires ArduinoJson 7.
 //
@@ -19,7 +24,7 @@
 // single table did — resets the board in a loop, so there is no telemetry at all.
 //
 // Provisioning, no recompile — the dashboard, or over USB:
-//   {"cmd":"wifi","ssid":"MyNetwork","pass":"secret"}  -> http mode, reboots
+//   {"cmd":"wifi","ssid":"MyNetwork","pass":"secret"}  -> http mode (live if the AP is up)
 //   {"cmd":"serial"}                                   -> USB only, reboots
 //   {"cmd":"forget"}                                   -> clears config, back to the AP
 // The radio is 2.4 GHz / WPA2 only (no 5 GHz, no WPA3): an iPhone hotspot needs
@@ -249,10 +254,18 @@ const char* saveWifi(JsonObject command) {
   prefs.putString("ssid", next);
   prefs.putString("pass", secret);
   prefs.end();
+  bool live = portalUp;  // dashboard path: the phone is on our AP, keep it there
   runMode = "http";
   ssid = next;
   pass = secret;
-  rebootAt = millis() + 900;  // let the full status line reach the host first
+  if (live) {
+    // Apply the new credentials without rebooting: the AP stays up, so the
+    // page that submitted them does not disappear mid-join.
+    WiFi.disconnect(false, false);
+    WiFi.begin(ssid.c_str(), pass.c_str());
+  } else {
+    rebootAt = millis() + 900;  // serial path: come up in http with a clean join
+  }
   return nullptr;
 }
 
@@ -280,9 +293,12 @@ const char* setSerialMode() {
 // The limb's own view of the air: an SSID missing here is a radio/network
 // problem, not a credential one.
 String scanJson() {
+  bool linked = WiFi.status() == WL_CONNECTED;
   bool had = runMode == "http" && ssid.length() > 0;
-  WiFi.disconnect(false, false);  // a scan is refused while associating
-  delay(200);
+  if (!linked) {  // a scan is refused while associating; keep a live link intact
+    WiFi.disconnect(false, false);
+    delay(200);
+  }
   if (!portalUp) WiFi.mode(WIFI_STA);  // never drop the AP the phone is on
   radioUp = true;
   WiFi.scanDelete();
@@ -299,7 +315,7 @@ String scanJson() {
     one["secure"] = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
   }
   WiFi.scanDelete();
-  if (had) WiFi.reconnect();
+  if (had && !linked) WiFi.reconnect();
   String out;
   serializeJson(doc, out);
   return out;
@@ -355,6 +371,7 @@ String statusJson() {
   if (portalUp) {
     doc["portal"] = true;
     doc["ap"] = apSsid;
+    doc["ap_ip"] = WiFi.softAPIP().toString();
     doc["ip"] = WiFi.softAPIP().toString();
   }
   if (http) {
@@ -402,60 +419,124 @@ WebServer server(80);
 
 // The dashboard a phone opens after joining the limb's AP. Kept in one literal:
 // no filesystem, no build step. It only talks to /api/{state,scan,mode}.
+// Styling is the macOS client's token set (ThemeTokens.swift): white cards on
+// #F7F7F8, hairlines, pill fields, one amethyst, serif page title. Pinned light
+// on purpose — "very light" — and 44pt controls because this is a thumb target.
 const char DASHBOARD[] = R"HTML(<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#F7F7F8">
 <title>APRIL limb</title>
 <style>
-:root{color-scheme:dark}
-body{margin:0;background:#101014;color:#e9e9f0;font:16px/1.5 -apple-system,system-ui,sans-serif}
-main{max-width:520px;margin:0 auto;padding:26px 18px 48px}
-h1{font-size:22px;font-weight:600;margin:0 0 2px}
-.sub{color:#9a9aa8;font-size:13px;margin:0}
-.card{background:#191920;border:1px solid #2a2a34;border-radius:14px;padding:16px;margin:16px 0}
-h2{font-size:12px;text-transform:uppercase;letter-spacing:.09em;color:#9a9aa8;margin:0 0 12px}
-label{display:block;font-size:13px;color:#b8b8c6;margin:12px 0 5px}
-input,select,button{font:inherit;width:100%;box-sizing:border-box;border-radius:10px;border:1px solid #33333f;background:#111116;color:#eee;padding:11px 12px}
-button{cursor:pointer;font-weight:600;margin-top:12px;border:0;background:#7b3fa0;color:#fff}
-button.ghost{background:#22222b;border:1px solid #33333f;color:#d8d8e4}
-.row{display:flex;gap:10px}.row input{flex:1}.row button{width:auto;margin-top:0}
-.mode{display:flex;gap:10px}.mode button{flex:1;margin-top:0;background:#22222b;border:1px solid #33333f;color:#d8d8e4}
-.mode button.on{background:#7b3fa0;border-color:#7b3fa0;color:#fff}
-pre{white-space:pre-wrap;word-break:break-word;font:12px/1.6 ui-monospace,SFMono-Regular,monospace;color:#b9b9c8;margin:0}
-#msg{font-size:13px;color:#b98fe8;min-height:20px}
+:root{
+  color-scheme:light;
+  --page:#F7F7F8; --card:#FFFFFF; --pill:#F4F4F5; --hover:#F0F0F2;
+  --hairline:#E4E4E7; --input:#878792; --ink:#09090B; --body:#3F3F46; --muted:#52525B;
+  --accent:#7B3FA0; --on-accent:#FFFFFF; --accent-soft:rgba(123,63,160,.12);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--body);
+  font:15px/1.55 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased}
+main{max-width:520px;margin:0 auto;padding:28px 18px 56px}
+header{margin-bottom:20px}
+h1{font:400 22px/1.25 ui-serif,"New York",Georgia,serif;letter-spacing:-.01em;color:var(--ink);margin:0 0 6px}
+.sub{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--muted);margin:0}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--accent);flex:none}
+.card{background:var(--card);border:1px solid var(--hairline);border-radius:12px;
+  padding:18px;margin:0 0 14px;box-shadow:0 1px 2px rgba(9,9,11,.04)}
+h2{font-size:13px;font-weight:500;letter-spacing:.4px;text-transform:uppercase;color:var(--muted);margin:0 0 14px}
+label{display:block;font-size:13px;color:var(--muted);margin:14px 0 6px}
+input,button{font-family:inherit}
+input{width:100%;height:44px;padding:0 12px;border-radius:8px;border:1px solid var(--input);
+  background:var(--pill);color:var(--ink);font-size:16px;-webkit-appearance:none;appearance:none}
+input::placeholder{color:var(--muted);opacity:.8}
+input:focus,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button{width:100%;height:44px;margin-top:14px;border-radius:8px;border:1px solid transparent;
+  background:var(--accent);color:var(--on-accent);font-size:15px;font-weight:600;cursor:pointer;
+  transition:transform .1s ease,background .15s ease}
+button:active{transform:scale(.97)}
+button.secondary{background:var(--pill);border-color:var(--hairline);color:var(--body);font-weight:500}
+button.secondary:hover{background:var(--hover)}
+.row{display:flex;gap:10px;align-items:center}
+.row input{flex:1;min-width:0}
+.row button{width:auto;flex:none;margin-top:0;padding:0 16px}
+.mode{display:flex;gap:8px}
+.mode button{flex:1;margin:0;background:var(--pill);border-color:var(--hairline);
+  color:var(--body);font-weight:500}
+.mode button.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:600}
+.hint{font-size:13px;color:var(--muted);margin:12px 0 0}
+dl.meta{margin:0}
+dl.meta div{display:flex;justify-content:space-between;gap:14px;padding:9px 0;border-top:1px solid var(--hairline)}
+dl.meta div:first-child{border-top:0;padding-top:0}
+dt{font-size:13px;font-weight:500;color:var(--muted)}
+dd{margin:0;font:13px/1.4 ui-monospace,"SF Mono",SFMono-Regular,monospace;color:var(--ink);
+  text-align:right;word-break:break-word}
+details{margin-top:14px}
+summary{cursor:pointer;font-size:13px;color:var(--muted)}
+pre{white-space:pre-wrap;word-break:break-word;margin:10px 0 0;padding:12px;
+  font:12px/1.6 ui-monospace,"SF Mono",SFMono-Regular,monospace;color:var(--body);
+  background:var(--pill);border:1px solid var(--hairline);border-radius:8px}
+#msg{font-size:13px;color:var(--accent);min-height:18px;margin:2px 2px 0}
+footer{margin-top:26px;font-size:12px;color:var(--muted);opacity:.9}
 </style></head><body><main>
-<h1>APRIL limb</h1><p class="sub" id="sub">reading…</p>
+<header>
+  <h1>APRIL limb</h1>
+  <p class="sub"><span class="dot"></span><span id="sub">reading…</span></p>
+</header>
 <div class="card"><h2>Runtime</h2>
   <div class="mode">
     <button id="bSerial" onclick="serial()">Serial (USB)</button>
     <button id="bHttp" onclick="wifi()">WiFi (HTTP)</button>
   </div>
-  <p class="sub" style="margin-top:12px">Serial: USB only, radio off. WiFi: the limb joins your network and serves the REST API.</p>
+  <p class="hint">WiFi keeps this AP up while the limb joins your network, so this page stays reachable and the limb answers on both. Serial turns the radio off and the AP disappears.</p>
 </div>
 <div class="card"><h2>Network</h2>
   <label for="ssid">SSID</label>
   <div class="row">
     <input id="ssid" list="nets" placeholder="network name" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <button class="ghost" onclick="scan()">Scan</button>
+    <button class="secondary" onclick="scan()">Scan</button>
   </div>
   <datalist id="nets"></datalist>
   <label for="pass">Password</label>
   <input id="pass" type="password" placeholder="empty for an open network">
   <button onclick="connect()">Save &amp; join</button>
 </div>
-<div class="card"><h2>Status</h2><pre id="state">…</pre></div>
+<div class="card"><h2>Status</h2>
+  <dl class="meta">
+    <div><dt>Chip</dt><dd id="sChip">—</dd></div>
+    <div><dt>Mode</dt><dd id="sMode">—</dd></div>
+    <div><dt>Address</dt><dd id="sIp">—</dd></div>
+    <div><dt>Access point</dt><dd id="sAp">—</dd></div>
+    <div><dt>Uptime</dt><dd id="sUp">—</dd></div>
+  </dl>
+  <details><summary>Raw state</summary><pre id="state">…</pre></details>
+</div>
 <p id="msg"></p>
+<footer>AP 192.168.4.1 · this page at /config</footer>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
 let mode = "";
 function say(t) { $("msg").textContent = t || ""; }
+function up(ms) {
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m " + (s % 60) + "s";
+  return Math.floor(s / 3600) + "h " + (Math.floor(s / 60) % 60) + "m";
+}
 async function refresh() {
   try {
     const d = await (await fetch("/api/state")).json();
     $("sub").textContent = d.chip + " · " + (d.ip || "no ip");
+    $("sChip").textContent = d.chip;
+    $("sMode").textContent = d.mode === "config" ? "config AP" : d.mode;
+    $("sIp").textContent = d.ip || "no ip";
+    $("sAp").textContent = d.ap || "—";
+    $("sUp").textContent = up(d.uptime_ms || 0);
     $("state").textContent = JSON.stringify(d, null, 1);
     mode = d.mode;
+    if (!$("ssid").value && d.ssid) $("ssid").value = d.ssid;
     $("bSerial").className = mode === "serial" ? "on" : "";
     $("bHttp").className = mode === "http" ? "on" : "";
   } catch (e) { $("sub").textContent = "page lost — rejoin the limb's AP"; }
@@ -481,12 +562,12 @@ async function post(body, ok) {
     say(d.ok ? ok : "refused: " + (d.error || "?"));
   } catch (e) { say("save failed"); }
 }
-function serial() { post({ mode: "serial" }, "Serial saved — rebooting to USB only"); }
+function serial() { post({ mode: "serial" }, "Serial saved — rebooting; this AP will disappear"); }
 function wifi() { $("ssid").focus(); say("enter the network, then Save & join"); }
 function connect() {
   const ssid = $("ssid").value.trim();
   if (!ssid) { say("pick or type a network name"); return; }
-  post({ mode: "http", ssid: ssid, pass: $("pass").value }, "Saved — joining " + ssid);
+  post({ mode: "http", ssid: ssid, pass: $("pass").value }, "Saved — joining " + ssid + "; stay on this AP");
 }
 refresh(); scan(); setInterval(refresh, 5000);
 </script></body></html>
@@ -509,16 +590,27 @@ bool authorized() {
   return !LIMB_TOKEN[0] || server.arg("token") == LIMB_TOKEN;
 }
 
-// /api/* drives provisioning and mode changes; it is answered only while the
-// limb's own AP is up. On the runtime LAN the only surface is `/` + the token.
+// Config routes are for clients on the limb's own AP only: 192.168.4.0/24 is the
+// softAP subnet. A client on the joined LAN cannot reconfigure the limb.
+bool fromPortal() {
+  if (!portalUp) return false;
+  IPAddress ip = server.client().remoteIP();
+  return ip[0] == 192 && ip[1] == 168 && ip[2] == 4;
+}
+
 bool portalOnly() {
-  if (portalUp) return true;
+  if (fromPortal()) return true;
   sendError(403, "config API is only served on the limb's own AP");
   return false;
 }
 
+void handleConfigPage() {
+  if (!portalOnly()) return;
+  sendDashboard();
+}
+
 void handleRoot() {
-  if (portalUp) {
+  if (runMode.isEmpty()) {  // config mode: the AP is the only interface
     if (server.method() == HTTP_GET) {
       sendDashboard();
       return;
@@ -562,8 +654,9 @@ String stateJson() {
   doc["ap"] = apSsid;
   doc["ssid"] = ssid;
   doc["wifi"] = wifiStateName();
-  if (portalUp) doc["ip"] = WiFi.softAPIP().toString();
-  else if (WiFi.status() == WL_CONNECTED) doc["ip"] = WiFi.localIP().toString();
+  if (WiFi.status() == WL_CONNECTED) doc["ip"] = WiFi.localIP().toString();
+  else if (portalUp) doc["ip"] = WiFi.softAPIP().toString();
+  if (portalUp) doc["ap_ip"] = WiFi.softAPIP().toString();
   doc["uptime_ms"] = millis();
   doc["heap"] = ESP.getFreeHeap();
   String out;
@@ -609,19 +702,19 @@ void handleModeApi() {
   JsonDocument doc;
   doc["ok"] = true;
   doc["mode"] = runMode;
-  doc["next"] = "rebooting";
+  doc["next"] = next == "serial" ? "rebooting" : "joining";
   String out;
   serializeJson(doc, out);
   server.send(200, "application/json", out);
 }
 
 void handleNotFound() {
-  // Captive-portal probes (and any host the DNS spoof sent here) get the page.
-  if (portalUp && server.method() == HTTP_GET) {
+  // Captive-portal probes (any host the DNS spoof sent here) get the page.
+  if (portalUp && server.method() == HTTP_GET && fromPortal()) {
     sendDashboard();
     return;
   }
-  sendError(404, "GET / for status, POST / with a command object");
+  sendError(404, "GET / for status, POST / with a command object, GET /config on the AP");
 }
 
 void wifiBegin() {
@@ -658,6 +751,7 @@ void startPortal() {
     return;
   }
   dns.start(53, "*", WiFi.softAPIP());  // captive portal: any host resolves here
+  WiFi.AP.enableNAPT(true);             // AP clients may route through the joined network
   portalUp = true;
   Serial.printf("limb: config AP '%s' at http://%s/ (pass %s)\n",
                 apSsid.c_str(), WiFi.softAPIP().toString().c_str(),
@@ -665,25 +759,15 @@ void startPortal() {
   Serial.println("limb: join it from a phone and open the page to pick Serial or WiFi");
 }
 
-void stopPortal() {
-  if (!portalUp) return;
-  dns.stop();
-  WiFi.softAPdisconnect(true);
-  portalUp = false;
-  WiFi.mode(WIFI_STA);
-}
-
 void wifiTick() {
   static bool wasLinked = false;
   static String lastState;
   static uint32_t lastAttempt = 0;
-  static uint32_t startedAt = millis();
   bool linked = WiFi.status() == WL_CONNECTED;
 
   if (linked != wasLinked) {
     wasLinked = linked;
     if (linked) {
-      if (portalUp) stopPortal();
       if (!MDNS.begin(LIMB_ID)) Serial.println("limb: mdns unavailable, use the IP");
       MDNS.addService("http", "tcp", 80);
       Serial.printf("limb %s up: http://%s/ or http://%s.local/ (%u pins)\n",
@@ -700,10 +784,6 @@ void wifiTick() {
     Serial.printf("limb: wifi %s on '%s'%s\n", state.c_str(), ssid.c_str(), wifiHint());
   }
   // A wrong password must be fixable from a phone, not by reflashing.
-  if (!portalUp && millis() - startedAt > 25000) {
-    Serial.println("limb: no network after 25 s — opening the config AP");
-    startPortal();
-  }
   if (millis() - lastAttempt < 15000) return;
   lastAttempt = millis();
   // disconnect() clears a stuck "connecting" state; begin() re-applies the creds.
@@ -768,14 +848,16 @@ void setup() {
                 runMode.length() ? runMode.c_str() : "config", PIN_COUNT);
 
   server.on("/", HTTP_ANY, handleRoot);
+  server.on("/config", HTTP_GET, handleConfigPage);
   server.on("/api/state", HTTP_GET, handleStateApi);
   server.on("/api/scan", HTTP_GET, handleScanApi);
   server.on("/api/mode", HTTP_POST, handleModeApi);
   server.onNotFound(handleNotFound);
 
   if (runMode == "http" && ssid.length()) {
-    WiFi.mode(WIFI_STA);  // joins your wifi; the AP is only up in config/fallback
-    radioUp = true;
+    // AP first, then the station: the phone that configured the limb stays on
+    // the AP while the join happens, and the AP is never dropped afterwards.
+    startPortal();
     WiFi.onEvent(onWifiEvent, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     wifiBegin();
     server.begin();

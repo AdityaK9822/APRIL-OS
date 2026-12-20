@@ -20,6 +20,7 @@ def event_to_dict(event) -> dict:
         "payload": payload,
         "timestamp": timestamp,
         "id": event.id,
+        "session_id": getattr(event, "session_id", ""),
     }
 
 
@@ -35,6 +36,7 @@ def session_payload(session_id: str, history: list[dict], metadata: dict | None 
                 "role": row.get("role"),
                 "content": row.get("content"),
                 "created_at": row.get("timestamp") or row.get("created_at"),
+                "trace": row.get("trace") or [],
             }
             for row in history
         ],

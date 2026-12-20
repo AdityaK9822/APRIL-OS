@@ -8,6 +8,7 @@ now ``april/persona`` and the harness engine is ``april/learning``.
 
 import asyncio
 import json
+import os
 import time
 from typing import Any, Optional
 from uuid import uuid4
@@ -17,7 +18,7 @@ from .serialize import event_to_dict, session_payload, session_summary
 
 def create_app(runtime=None, *, registry=None, patterns=None, env_file=None):
     from fastapi import FastAPI, HTTPException, Query, Request
-    from fastapi.responses import StreamingResponse
+    from fastapi.responses import Response, StreamingResponse
     from pydantic import BaseModel
 
     from ..memory.patterns import PatternStore
@@ -50,6 +51,21 @@ def create_app(runtime=None, *, registry=None, patterns=None, env_file=None):
     class StatusIn(BaseModel):
         status: str
 
+    class AnswerIn(BaseModel):
+        answer: str = ""
+
+    class BrowserInput(BaseModel):
+        type: str
+        event: Optional[str] = None
+        x: Optional[float] = None
+        y: Optional[float] = None
+        deltaY: Optional[float] = None
+        text: Optional[str] = None
+        key: Optional[str] = None
+
+    class BrowserNav(BaseModel):
+        url: str
+
     class McpIn(BaseModel):
         name: str
         transport: str = "stdio"
@@ -74,6 +90,12 @@ def create_app(runtime=None, *, registry=None, patterns=None, env_file=None):
         address: str
         risk: str = "low"
 
+    class SkillPatch(BaseModel):
+        enabled: bool
+
+    class ToolPatch(BaseModel):
+        enabled: bool
+
     class LLMIn(BaseModel):
         base_url: str
         model: str
@@ -89,6 +111,12 @@ def create_app(runtime=None, *, registry=None, patterns=None, env_file=None):
 
     class ReflectionIn(BaseModel):
         limit: int = 5
+
+    class AssistIn(BaseModel):
+        instruction: str
+        path: str = ""
+        content: str = ""
+        selection: str = ""
 
     class LearningIn(BaseModel):
         passive_learning: Optional[bool] = None
@@ -189,14 +217,18 @@ def create_app(runtime=None, *, registry=None, patterns=None, env_file=None):
 
     @app.get("/api/events/history")
     def event_history(
-        limit: int = 200, exclude: list[str] = Query(default=[])
+        limit: int = 200,
+        exclude: list[str] = Query(default=[]),
+        session_id: Optional[str] = None,
     ) -> dict:
         if not 0 <= limit <= 1000:
             raise HTTPException(status_code=422, detail="limit must be within 0..1000")
         skipped = set(exclude)
         rows = [
             event_to_dict(event)
-            for event in _runtime().events.get_history(limit=1000)
+            for event in _runtime().events.get_history(
+                limit=1000, session_id=session_id
+            )
             if event.event_type not in skipped
         ]
         rows = rows[-limit:] if limit else []
@@ -346,11 +378,26 @@ def create_app(runtime=None, *, registry=None, patterns=None, env_file=None):
                     "description": skill.description,
                     "scope": skill.scope,
                     "path": str(skill.path),
+                    "enabled": skill.enabled,
                 }
                 for skill in loader.discover()
             ],
             "root": str(getattr(loader, "workspace", "")),
         }
+
+    @app.patch("/api/skills/{name}")
+    def skill_patch(name: str, body: SkillPatch) -> dict:
+        source = _source("skills")
+        loader = getattr(source, "loader", None)
+        if loader is None:
+            raise HTTPException(status_code=404, detail="skills unavailable")
+        try:
+            loader.set_enabled(name, body.enabled)
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"unknown skill {name!r}")
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"could not save skill state: {exc}")
+        return {"name": name, "enabled": body.enabled}
 
     @app.get("/api/skills/{name}")
     def skill_detail(name: str) -> dict:
@@ -373,13 +420,116 @@ def create_app(runtime=None, *, registry=None, patterns=None, env_file=None):
     @app.get("/api/tools")
     def tools() -> dict:
         runtime = _runtime()
+        toolset = runtime.tools
+        owner: dict[str, str] = {}
+        for source in toolset.sources:
+            for schema in source.schemas():
+                owner.setdefault(schema.name, getattr(source, "name", "tools"))
         return {
             "available": True,
             "tools": [
-                {"name": schema.name, "description": schema.description}
-                for schema in runtime.tools.schemas()
+                {
+                    "name": schema.name,
+                    "description": schema.description,
+                    "source": owner.get(schema.name, "tools"),
+                    "enabled": toolset.is_enabled(schema.name),
+                }
+                for schema in toolset.all_schemas()
             ],
         }
+
+    @app.patch("/api/tools/{name}")
+    def tool_patch(name: str, body: ToolPatch) -> dict:
+        toolset = _runtime().tools
+        if name not in {schema.name for schema in toolset.all_schemas()}:
+            raise HTTPException(status_code=404, detail=f"unknown tool {name!r}")
+        try:
+            toolset.set_enabled(name, body.enabled)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"could not save tool state: {exc}")
+        return {"name": name, "enabled": body.enabled}
+
+    # -- browser viewer ----------------------------------------------------
+
+    def _browser():
+        source = _source("builtin")
+        tool = getattr(source, "browser", None) if source is not None else None
+        if tool is None or not getattr(tool, "enabled", False):
+            raise HTTPException(status_code=409, detail="browser is not available")
+        return tool
+
+    def _browser_call(fn, *args):
+        try:
+            return fn(*args)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+
+    @app.get("/api/browser/status")
+    def browser_status() -> dict:
+        source = _source("builtin")
+        tool = getattr(source, "browser", None) if source is not None else None
+        if tool is None or not getattr(tool, "enabled", False):
+            return {
+                "available": False,
+                "open": False,
+                "url": "",
+                "title": "",
+                "width": 0,
+                "height": 0,
+                "last_action": "",
+            }
+        return tool.status()
+
+    @app.get("/api/browser/frame")
+    def browser_frame(after: int = 0):
+        frame_id, frame = _browser().frame()
+        if not frame or (after and frame_id == after):
+            return Response(status_code=204)
+        return Response(
+            content=frame,
+            media_type="image/jpeg",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Frame-Id": str(frame_id),
+            },
+        )
+
+    @app.post("/api/browser/prewarm")
+    def browser_prewarm() -> dict:
+        return _browser_call(_browser().prewarm)
+
+    @app.post("/api/browser/input")
+    def browser_input(body: BrowserInput) -> dict:
+        return _browser_call(_browser().input, body.model_dump())
+
+    @app.post("/api/browser/navigate")
+    def browser_navigate(body: BrowserNav) -> dict:
+        return _browser_call(_browser().navigate, body.url)
+
+    @app.post("/api/browser/back")
+    def browser_back() -> dict:
+        return _browser_call(_browser().back)
+
+    @app.post("/api/browser/reload")
+    def browser_reload() -> dict:
+        return _browser_call(_browser().reload)
+
+    @app.get("/api/question")
+    def question_pending() -> dict:
+        source = _source("questions")
+        return {
+            "available": source is not None,
+            "questions": source.pending() if source is not None else [],
+        }
+
+    @app.post("/api/question/{request_id}")
+    def question_answer(request_id: str, body: AnswerIn) -> dict:
+        source = _source("questions")
+        if source is None or not source.answer(request_id, body.answer):
+            raise HTTPException(status_code=404, detail="no pending question")
+        return {"status": "answered", "id": request_id}
 
     @app.get("/api/mcp/status")
     def mcp_status() -> dict:
@@ -706,6 +856,21 @@ def create_app(runtime=None, *, registry=None, patterns=None, env_file=None):
             "learn_targets": list(runtime.learn_targets),
             "judge_model": getattr(judge, "model_name", ""),
         }
+
+    @app.post("/api/code/assist")
+    def code_assist(body: AssistIn) -> dict:
+        if not body.instruction.strip():
+            raise HTTPException(status_code=422, detail="instruction is required")
+        try:
+            reply = _runtime().code_assist(
+                body.instruction,
+                path=body.path,
+                content=body.content,
+                selection=body.selection,
+            )
+        except Exception as exc:  # a model outage must reach the editor, not a 500
+            raise HTTPException(status_code=502, detail=str(exc)[:400]) from exc
+        return {"reply": reply}
 
     @app.get("/api/experience")
     def experience_retired():

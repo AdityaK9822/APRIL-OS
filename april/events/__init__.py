@@ -12,6 +12,7 @@ from .bus import (
     ToolCallDone,
     ToolCallOutput,
     ToolCallStart,
+    session_scope,
 )
 from .log import FileSink, Logger
 
@@ -29,6 +30,7 @@ __all__ = [
     "ToolCallDone",
     "ToolCallOutput",
     "ToolCallStart",
+    "session_scope",
     "FileSink",
     "Logger",
 ]

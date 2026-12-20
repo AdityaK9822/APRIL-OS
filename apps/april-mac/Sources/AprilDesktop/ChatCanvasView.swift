@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-struct HomeView: View {
+struct TaskView: View {
     @Environment(AppState.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -15,7 +15,7 @@ struct HomeView: View {
                     ComposerView()
                         .padding(.horizontal, 24)
                         .padding(.top, 6)
-                        .padding(.bottom, 13)
+                        .padding(.bottom, 12)
                 }
             }
         }
@@ -58,6 +58,7 @@ struct ChatCanvasView: View {
                     .padding(.horizontal, 24)
                     .padding(.top, 36)
                     .padding(.bottom, 8)
+                    .purpleScrollBar()
                 }
                 .coordinateSpace(name: "chat")
                 .scrollIndicators(.hidden)
@@ -198,6 +199,10 @@ struct MessageView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            if message.thinkingActive && !message.thinking.isEmpty {
+                ThinkingCard(text: message.thinking, seconds: message.thinkingSeconds)
+            }
+
             if !message.activities.isEmpty {
                 LazyVGrid(
                     columns: [GridItem(.adaptive(minimum: 220), spacing: 8)],
@@ -221,7 +226,7 @@ struct MessageView: View {
             }
 
             if message.interrupted {
-                Text("Client stopped reading this turn. The runtime may have finished it and stored the reply.")
+                Text("Stopped")
                     .font(Typeface.micro)
                     .foregroundStyle(Theme.muted)
             }
@@ -245,9 +250,9 @@ struct MessageView: View {
     }
 
     private static func time(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "h:mm a"
-        return formatter.string(from: date)
+        // Locale-shaped, like the sidebar's task rows; a 24-hour system
+        // should not read AM/PM in the chat.
+        date.formatted(date: .omitted, time: .shortened)
     }
 }
 
@@ -293,7 +298,8 @@ private struct TurnTrace: View {
     @State private var expanded = false
 
     private var seconds: Double {
-        max(0.1, (steps.last?.date ?? started).timeIntervalSince(started))
+        let start = steps.first?.date ?? started
+        return max(0.1, (steps.last?.date ?? started).timeIntervalSince(start))
     }
 
     var body: some View {
@@ -317,31 +323,115 @@ private struct TurnTrace: View {
             .focusRing().actionTarget()
 
             if expanded {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(steps) { step in
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(step.date.formatted(date: .omitted, time: .standard))
-                                .font(Typeface.mono)
-                                .foregroundStyle(Theme.muted)
-                                .fixedSize()
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(step.title)
-                                    .font(Typeface.micro)
-                                    .foregroundStyle(Theme.bodyText)
-                                if !step.detail.isEmpty {
-                                    Text(step.detail)
-                                        .font(Typeface.micro)
-                                        .foregroundStyle(Theme.muted)
-                                        .lineLimit(2)
-                                }
-                            }
+                HStack(alignment: .top, spacing: 6) {
+                    // Invisible twin of the header glyph: the rule lands on its centre line.
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 11, weight: .medium))
+                        .hidden()
+                        .frame(maxHeight: .infinity)
+                        .overlay(alignment: .center) {
+                            Rectangle().fill(Theme.hairline).frame(width: 1)
+                        }
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(steps) { step in
+                            TraceStepRow(step: step)
                         }
                     }
                 }
-                .padding(.leading, 2)
             }
         }
         .padding(.leading, 2)
+    }
+}
+
+/// One step: title always, its description only on request.
+private struct TraceStepRow: View {
+    let step: TurnStep
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var expanded = false
+
+    private var hasDescription: Bool { !step.detail.isEmpty || !step.thinking.isEmpty }
+
+    private var titleRow: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+                .rotationEffect(.degrees(expanded ? 90 : 0))
+                .opacity(hasDescription ? 1 : 0)
+            Text(step.title)
+                .font(Typeface.micro)
+                .foregroundStyle(Theme.bodyText)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if hasDescription {
+                Button {
+                    withAnimation(Motion.enabled(Motion.layout, reduce: reduceMotion)) { expanded.toggle() }
+                } label: {
+                    titleRow
+                }
+                .buttonStyle(.plain)
+                .focusRing().actionTarget()
+                .accessibilityValue(expanded ? "description shown" : "description hidden")
+            } else {
+                titleRow
+            }
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !step.detail.isEmpty {
+                        Text(step.detail)
+                            .font(Typeface.micro)
+                            .foregroundStyle(Theme.muted)
+                            .textSelection(.enabled)
+                    }
+                    if !step.thinking.isEmpty {
+                        Text("Thought for \(Int(step.thoughtSeconds))s")
+                            .font(Typeface.meta)
+                            .foregroundStyle(Theme.muted)
+                        Text(step.thinking)
+                            .font(Typeface.ui)
+                            .foregroundStyle(Theme.muted)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(.leading, 15)
+            }
+        }
+    }
+}
+
+/// The model's own thinking while the step runs; it settles into the turn trace.
+private struct ThinkingCard: View {
+    let text: String
+    let seconds: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "brain")
+                    .font(.system(size: 11, weight: .medium))
+                Text("Thinking · \(Int(seconds))s")
+                    .font(Typeface.micro)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Theme.muted)
+            Text(text)
+                .font(Typeface.ui)
+                .foregroundStyle(Theme.muted)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.pill))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline, lineWidth: 1))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -480,10 +570,6 @@ private struct BlockedCard: View {
                 .focusRing().actionTarget()
                 Spacer()
             }
-
-            Text("This is a deterministic runtime gate, not a UI toggle. Physical actuation is not exposed.")
-                .font(Typeface.micro)
-                .foregroundStyle(Theme.muted)
         }
     }
 }
@@ -820,6 +906,7 @@ private struct CodeBlock: View {
                     .lineSpacing(Typeface.monoLineSpacing)
                     .textSelection(.enabled)
                     .padding(12)
+                    .purpleScrollBar(axis: .horizontal)
             }
             .scrollIndicators(.hidden)
         }
@@ -857,6 +944,7 @@ private struct TableBlock: View {
                 }
             }
             .padding(.horizontal, 12)
+            .purpleScrollBar(axis: .horizontal)
         }
         .cardSurface(lineWidth: 0.6)
     }

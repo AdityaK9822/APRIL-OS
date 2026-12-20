@@ -9,6 +9,7 @@ Writes require explicit ``confirm=true``.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -18,6 +19,9 @@ from ..frontmatter import parse_frontmatter
 
 SAFE_KEYS = {"name", "description", "when_to_use", "license", "metadata", "scope"}
 _NAME_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# A marker file inside the skill directory; it travels with the skill and needs
+# no separate state file or config.
+DISABLED_MARKER = ".disabled"
 
 
 @dataclass(frozen=True)
@@ -29,6 +33,7 @@ class Skill:
     body: str
     text: str
     safe_to_autoload: bool
+    enabled: bool = True
 
 
 class SkillLoader:
@@ -55,8 +60,6 @@ class SkillLoader:
             )
         ]
         if allow_writes is None:
-            import os
-
             allow_writes = os.getenv("APRIL_SKILL_WRITE", "1").strip() != "0"
         self.allow_writes = bool(allow_writes)
 
@@ -78,6 +81,16 @@ class SkillLoader:
         return {skill.name: skill for skill in self.discover(active_modules)}.get(
             str(name or "").strip()
         )
+
+    def set_enabled(self, name: str, enabled: bool) -> None:
+        record = self.load(name)
+        if record is None:
+            raise KeyError(name)
+        marker = record.path.parent / DISABLED_MARKER
+        if enabled:
+            marker.unlink(missing_ok=True)
+        else:
+            marker.write_text("disabled\n", encoding="utf-8")
 
     def find(self, name: str, scope: str = "") -> Skill | None:
         clean = str(name or "").strip()
@@ -134,6 +147,7 @@ class SkillLoader:
             body=body,
             text=text,
             safe_to_autoload=set(front) <= SAFE_KEYS,
+            enabled=not (skill_md.parent / DISABLED_MARKER).exists(),
         )
 
     # -- writes -------------------------------------------------------------

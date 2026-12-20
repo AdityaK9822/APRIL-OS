@@ -23,30 +23,6 @@ struct VisualEffectView: NSViewRepresentable {
     }
 }
 
-@available(macOS 26.0, *)
-private func nativeGlassStyle(tint: Color?, interactive: Bool) -> Glass {
-    var glass = Glass.regular
-    if let tint { glass = glass.tint(tint) }
-    if interactive { glass = glass.interactive() }
-    return glass
-}
-
-/// Liquid Glass on macOS 26 (real refraction/lensing); no-op below it.
-extension View {
-    @ViewBuilder
-    func nativeGlass<S: Shape>(
-        in shape: S,
-        tint: Color? = nil,
-        interactive: Bool = false
-    ) -> some View {
-        if #available(macOS 26.0, *) {
-            glassEffect(nativeGlassStyle(tint: tint, interactive: interactive), in: shape)
-        } else {
-            self
-        }
-    }
-}
-
 struct GlassSurfaceModifier: ViewModifier {
     let shape: AnyShape
     var material: NSVisualEffectView.Material = .popover
@@ -58,60 +34,18 @@ struct GlassSurfaceModifier: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *), !reduceTransparency {
-            content
-                .glassEffect(
-                    nativeGlassStyle(tint: emphasized ? Theme.glassActive : nil, interactive: false),
-                    in: shape
-                )
-                .shadow(
-                    color: castsShadow ? Theme.glassShadow : .clear,
-                    radius: castsShadow ? 24 : 0,
-                    y: castsShadow ? 12 : 0
-                )
-        } else {
-            content
-                .background {
-                    ZStack {
-                        if reduceTransparency {
-                            shape.fill(Theme.card)
-                        } else {
-                            VisualEffectView(material: material, blendingMode: blendingMode)
-                            shape.fill(emphasized ? Theme.glassActive : Theme.glassTint)
-                            shape.fill(
-                                LinearGradient(
-                                    colors: [
-                                        Theme.glassHighlight.opacity(emphasized ? 0.16 : 0.07),
-                                        .clear
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                        }
-                    }
-                    .clipShape(shape)
-                }
-                .overlay {
-                    shape.stroke(Theme.glassBorder, lineWidth: 0.6)
-                }
-                .overlay {
-                    // One specular edge, top only; the sides stay quiet.
-                    shape.stroke(
-                        LinearGradient(
-                            colors: [Theme.glassHighlight.opacity(0.55), .clear],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.75
-                    )
-                }
-                .shadow(
-                    color: castsShadow ? Theme.glassShadow : .clear,
-                    radius: castsShadow ? 24 : 0,
-                    y: castsShadow ? 12 : 0
-                )
-        }
+        // Flat card surface: the popover/palette/sheet replacements for the
+        // old glass, with the same shape and optional shadow.
+        content
+            .background(shape.fill(emphasized ? Theme.hover : Theme.card))
+            .overlay {
+                shape.stroke(Theme.hairline, lineWidth: 0.6)
+            }
+            .shadow(
+                color: castsShadow ? Color.black.opacity(0.18) : .clear,
+                radius: castsShadow ? 24 : 0,
+                y: castsShadow ? 12 : 0
+            )
     }
 }
 
@@ -156,51 +90,57 @@ extension View {
 /// material supplies the frost; the tint is only a thin white lift, so the
 /// workspace stays visible through it.
 struct GlassPanelBackground: View {
-    var material: NSVisualEffectView.Material = .underWindowBackground
+    var material: NSVisualEffectView.Material = .sidebar
+    var tint: Color = Theme.glassCharcoal
+    var sheen: Bool = true
+    var vibrancy: Bool = true
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @ViewBuilder
     var body: some View {
-        if #available(macOS 26.0, *), !reduceTransparency {
-            Rectangle()
-                .fill(.clear)
-                .background(Theme.glassCharcoal)
-                .glassEffect(.clear, in: Rectangle())
-        } else if reduceTransparency {
-            Theme.sidebar
-        } else {
+        if vibrancy && !reduceTransparency {
             ZStack {
                 VisualEffectView(material: material, blendingMode: .withinWindow)
-                Theme.glassCharcoal
-                LinearGradient(
-                    colors: [Theme.glassHighlight.opacity(0.06), .clear],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                tint
+                if sheen {
+                    LinearGradient(
+                        colors: [Theme.glassHighlight.opacity(0.06), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+            }
+        } else {
+            ZStack {
+                Theme.sidebar
+                if sheen {
+                    LinearGradient(
+                        colors: [Theme.glassHighlight.opacity(0.06), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
             }
         }
     }
 }
 
 struct GlassPanelModifier: ViewModifier {
+    var tint: Color = Theme.glassCharcoal
+    var flat: Bool = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *), !reduceTransparency {
-            content
-                .background(Theme.glassCharcoal)
-                .glassEffect(.clear, in: Rectangle())
-        } else {
-            content.background(GlassPanelBackground())
-        }
+        content.background(GlassPanelBackground(tint: tint, sheen: !flat, vibrancy: !flat))
     }
 }
 
 extension View {
-    /// Full-bleed Liquid Glass for sidebars, rails and the dock.
-    func glassPanel() -> some View {
-        modifier(GlassPanelModifier())
+    /// Full-bleed Liquid Glass for sidebars, rails and the dock. `flat` drops
+    /// the Liquid Glass lensing and sheen for a plain hairline-separated rail.
+    func glassPanel(tint: Color = Theme.glassCharcoal, flat: Bool = false) -> some View {
+        modifier(GlassPanelModifier(tint: tint, flat: flat))
     }
 }
 
@@ -399,50 +339,11 @@ struct Card<Content: View>: View {
 /// bento-style cards (Home recents, device cards), never to text-heavy panels.
 struct CursorGlowModifier: ViewModifier {
     var radius: CGFloat = 260
-    @State private var point: CGPoint?
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
+        // The ZCode shell has no pointer spotlight; keep the call sites and
+        // render the card unchanged.
         content
-            .overlay {
-                if !reduceTransparency {
-                    GeometryReader { proxy in
-                        let center = point.map {
-                            UnitPoint(
-                                x: $0.x / max(proxy.size.width, 1),
-                                y: $0.y / max(proxy.size.height, 1)
-                            )
-                        } ?? .center
-                        ZStack {
-                            RadialGradient(
-                                colors: [Theme.accent.opacity(point == nil ? 0 : 0.10), .clear],
-                                center: center,
-                                startRadius: 0,
-                                endRadius: radius
-                            )
-                            RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
-                                .strokeBorder(
-                                    RadialGradient(
-                                        colors: [Theme.accent.opacity(point == nil ? 0 : 0.38), .clear],
-                                        center: center,
-                                        startRadius: 0,
-                                        endRadius: radius
-                                    ),
-                                    lineWidth: 0.75
-                                )
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                    }
-                    .allowsHitTesting(false)
-                }
-            }
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let location): point = location
-                case .ended: point = nil
-                }
-            }
-            .animation(Motion.fade, value: point == nil)
     }
 }
 
@@ -452,99 +353,23 @@ extension View {
     }
 }
 
-// MARK: - Border glow (Composer)
+// MARK: - Composer border
 
-/// A permanent 1.2pt amethyst border with a purple glow that starts just
-/// outside the edge and decays inward on an inverse-log curve. The glow shows
-/// only on hover and only while `active` (a new, still-empty session).
-/// Reduce Transparency removes the glow but keeps the border.
+/// The composer's plain 1px border. ZCode has no glow; the card's fill and the
+/// hairline carry it. Kept as a modifier so the call site stays unchanged.
 struct BorderGlowModifier: ViewModifier {
     var radius: CGFloat = Radius.lg
     var active: Bool = true
-    @State private var hovering = false
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
-        content
-            .overlay {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Theme.accent.opacity(0.55), lineWidth: 1.2)
-                    .allowsHitTesting(false)
-            }
-            .overlay {
-                if active {
-                    HoverTrackingView { hovering = $0 }
-                }
-            }
-            .overlay {
-                if active && hovering && !reduceTransparency {
-                    glow
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                }
-            }
-            .animation(Motion.fade, value: hovering)
-            .animation(Motion.fade, value: active)
-    }
-
-    private var glow: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: radius + 4, style: .continuous)
-                .strokeBorder(Theme.accent.opacity(0.10), lineWidth: 8)
-                .blur(radius: 7)
-                .padding(-4)
+        content.overlay {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(Theme.accent.opacity(0.45), lineWidth: 1.2)
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(Theme.accent.opacity(0.20), lineWidth: 3)
-                .blur(radius: 2)
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(Theme.accent.opacity(0.12), lineWidth: 7)
-                .blur(radius: 3)
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(Theme.accent.opacity(0.07), lineWidth: 14)
-                .blur(radius: 4)
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(Theme.accent.opacity(0.035), lineWidth: 26)
-                .blur(radius: 5)
-        }
-    }
-}
-
-/// Transparent hover tracker that still reports while the pointer is over
-/// embedded AppKit views (the composer's `NSTextView`). Never consumes clicks.
-private struct HoverTrackingView: NSViewRepresentable {
-    var onChange: (Bool) -> Void
-
-    func makeNSView(context: Context) -> TrackingView {
-        let view = TrackingView()
-        view.onChange = onChange
-        return view
-    }
-
-    func updateNSView(_ nsView: TrackingView, context: Context) {
-        nsView.onChange = onChange
-    }
-
-    final class TrackingView: NSView {
-        var onChange: ((Bool) -> Void)?
-
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            for area in trackingAreas { removeTrackingArea(area) }
-            addTrackingArea(
-                NSTrackingArea(
-                    rect: bounds,
-                    options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                    owner: self,
-                    userInfo: nil
+                .strokeBorder(
+                    active ? Theme.accent.opacity(0.45) : Theme.hairline,
+                    lineWidth: 1
                 )
-            )
+                .allowsHitTesting(false)
         }
-
-        override func mouseEntered(with event: NSEvent) { onChange?(true) }
-        override func mouseExited(with event: NSEvent) { onChange?(false) }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 
@@ -772,7 +597,8 @@ struct Tabs<Value: Hashable>: View {
             }
         }
         .padding(2)
-        .glassCapsule()
+        .background(Capsule().fill(Theme.canvas))
+        .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.5))
     }
 
     private func trigger(_ option: (value: Value, label: String)) -> some View {
@@ -790,8 +616,8 @@ struct Tabs<Value: Hashable>: View {
                 .background {
                     if selected {
                         ZStack {
-                            Capsule().fill(Theme.glassActive)
-                            Capsule().strokeBorder(Theme.glassBorder, lineWidth: 0.5)
+                            Capsule().fill(Theme.card)
+                            Capsule().strokeBorder(Theme.hairline, lineWidth: 0.5)
                         }
                         .matchedGeometryEffect(id: "tab", in: namespace)
                     }
@@ -813,6 +639,7 @@ struct Sidebar<Header: View, Content: View, Footer: View>: View {
 
     var edge: Edge = .leading
     var width: CGFloat = 256
+    var showsHeader = true
 
     @ViewBuilder var header: () -> Header
     @ViewBuilder var content: () -> Content
@@ -820,21 +647,20 @@ struct Sidebar<Header: View, Content: View, Footer: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header()
-            Separator()
+            if showsHeader {
+                header()
+                Separator()
+            }
             content()
             footer()
         }
         .frame(width: width)
-        .glassPanel()
+        .glassPanel(tint: Theme.sidebarGlass, flat: false)
         .overlay(alignment: edge == .leading ? .trailing : .leading) {
-            Separator(axis: .vertical)
+            if edge == .trailing {
+                Separator(axis: .vertical)
+            }
         }
-        .shadow(
-            color: Theme.glassShadow.opacity(0.9),
-            radius: 24,
-            x: edge == .leading ? 10 : -10
-        )
     }
 }
 
@@ -869,8 +695,22 @@ struct SidebarItem<Content: View>: View {
         content()
             .background(
                 RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                    .fill(isActive ? Theme.hover : (hovering && highlightsOnHover ? Theme.hover.opacity(0.6) : .clear))
+                    .fill(
+                        isActive
+                            ? Theme.accent.opacity(0.10)
+                            : (hovering && highlightsOnHover ? Theme.hover.opacity(0.55) : .clear)
+                    )
             )
+            .overlay(alignment: .leading) {
+                if isActive {
+                    Capsule()
+                        .fill(Theme.accent)
+                        .frame(width: 2)
+                        .padding(.vertical, 6)
+                        .padding(.leading, 3)
+                        .accessibilityHidden(true)
+                }
+            }
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
             .animation(Motion.fade, value: hovering)
@@ -980,10 +820,10 @@ struct EmptyState: View {
                 .foregroundStyle(Theme.bodyText)
             if let detail {
                 Text(detail)
-                    .font(Typeface.micro)
+                    .font(Typeface.ui)
                     .foregroundStyle(Theme.muted)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 460)
+                    .frame(maxWidth: 420)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -994,31 +834,26 @@ struct EmptyState: View {
 
 // MARK: - Page header
 
+/// The tab header. One serif title filling the title band — no subtitle, no
+/// badge; status lives where the status actually is, not repeated in the chrome.
 struct PageHeader: View {
     let title: String
-    let subtitle: String
-    var badge: String?
+    var detail: String?
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(Typeface.title)
-                    .tracking(-0.4)
-                    .foregroundStyle(Theme.ink)
-                    .accessibilityAddTraits(.isHeader)
-                Text(subtitle)
-                    .font(Typeface.micro)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(Typeface.title)
+                .tracking(-0.8)
+                .foregroundStyle(Theme.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .accessibilityAddTraits(.isHeader)
+            if let detail {
+                Text(detail)
+                    .font(Typeface.ui)
                     .foregroundStyle(Theme.muted)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            Spacer(minLength: 4)
-            if let badge {
-                Text(badge)
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.accent)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -1027,7 +862,7 @@ struct PageHeader: View {
 // MARK: - Detail header
 
 /// A focused detail pane's item header: uppercase eyebrow, serif title and
-/// optional trailing meta. The same anatomy as Tools & MCP.
+/// optional trailing meta. The same anatomy as every detail pane.
 struct DetailHeader: View {
     let eyebrow: String
     let title: String
@@ -1071,14 +906,14 @@ struct SourceRow<Content: View>: View {
         Button(action: action) {
             content()
                 .padding(.horizontal, 10)
-                .frame(minHeight: 28)
+                .frame(minHeight: 30)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
                     RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
                         .fill(
                             selected
-                                ? Theme.accent.opacity(0.08)
-                                : (hovering ? Theme.hover.opacity(0.5) : .clear)
+                                ? Theme.accent.opacity(0.10)
+                                : (hovering ? Theme.hover.opacity(0.55) : .clear)
                         )
                 )
                 .overlay(alignment: .leading) {
@@ -1134,17 +969,41 @@ struct SourceGroupHeader<Trailing: View>: View {
 
 // MARK: - Workspace chip
 
-/// The attached-workspace chip: choose a folder or remove the attachment.
+/// Workspace actions, shared by the composer chip and the Code rail so the two
+/// menus cannot drift.
+struct WorkspaceCommands: View {
+    @Environment(AppState.self) private var app
+
+    var body: some View {
+        Button("Choose Folder…") { app.pickWorkspace() }
+        if !app.recentWorkspaces.isEmpty {
+            Divider()
+            ForEach(app.recentWorkspaces, id: \.self) { path in
+                Button {
+                    app.mountWorkspace(path)
+                } label: {
+                    Label(
+                        (path as NSString).lastPathComponent,
+                        systemImage: app.workspacePath == path ? "checkmark" : "folder"
+                    )
+                }
+            }
+        }
+        if !app.workspacePath.isEmpty {
+            Divider()
+            Button("Disconnect", role: .destructive) { app.removeWorkspace() }
+        }
+    }
+}
+
+/// The attached-workspace chip: choose a folder, remount a recent, disconnect.
 struct WorkspaceMenu: View {
     @Environment(AppState.self) private var app
     var height: CGFloat = 32
 
     var body: some View {
         Menu {
-            Button("Choose Folder…") { app.pickWorkspace() }
-            if !app.workspaceLabel.isEmpty {
-                Button("Remove Workspace", role: .destructive) { app.removeWorkspace() }
-            }
+            WorkspaceCommands()
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "folder")
@@ -1162,6 +1021,7 @@ struct WorkspaceMenu: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+        .focusRing()
         .accessibilityLabel("Workspace")
         .help(
             app.workspaceLabel.isEmpty

@@ -9,7 +9,7 @@ No third-party dependencies, no web view, no Electron.
 - **Backend:** the existing FastAPI front door (`python3 -m april.cli.main --api`)
 
 The app never reads `.env` directly and never displays `OPENAI_API_KEY`. Model
-selection and credentials stay with the Python runtime; the Settings sheet can
+selection and credentials stay with the Python runtime; the Settings surface can
 write a new provider/key/model through `PUT /api/settings/llm`, which the runtime
 persists and hot-swaps without a restart.
 
@@ -59,7 +59,7 @@ so it doesn't vanish into the canvas. If `Theme.accent` changes, change those
 `vec3` literals and re-render.
 Both committed PNGs are that render with the black keyed out (alpha =
 luminance, 46→70 of 255; the charcoal base and the horizon drop to transparent,
-so the logo floats on the pitch-black canvas with no box). `Resources/logo.png`
+so the logo floats on the charcoal canvas with no box). `Resources/logo.png`
 is the 1024 icon source; `Resources/logo-mark.png` is the 512 in-window mark.
 Re-render with:
 
@@ -87,7 +87,7 @@ light wallpapers, restore a charcoal plate for `logo.png` only.
 | Mode | Trigger | Data |
 |---|---|---|
 | **Live** | `GET /healthz` → 200 on `127.0.0.1:8000` | Sessions, tools, skills, MCP, patterns, events, chat |
-| **Demo** | health probe fails | Fixtures only; the dock's runtime pill is hidden and empty states say what the live route would provide |
+| **Demo** | health probe fails | Fixtures only; empty states say what the live route would provide |
 | **Probing** | launch / reconnect | transient |
 
 The app does **not** start the server. Settings shows the command and re-probes.
@@ -95,10 +95,10 @@ There is no auto-reconnect loop while in demo mode; reconnect manually after
 starting the API.
 
 Demo data is never mixed into live mode. On going live the app clears device,
-lesson, workflow, code, and diff fixtures; tabs with no route show a `Not wired`
-card naming the missing endpoint. The one labelled exception is the OCEAN
-panel: it shows the committed APRIL profile with a `fixture · /api/persona
-missing` badge, because the API exposes no persona route.
+lesson, workflow, code, and diff fixtures; a surface with no route shows a plain
+empty state and does not repeat the missing endpoint in the header. The one
+labelled exception is the OCEAN panel: it shows the committed APRIL profile,
+because the API exposes no persona route.
 
 ---
 
@@ -108,7 +108,7 @@ missing` badge, because the API exposes no persona route.
 |---|---|
 | `GET /healthz` | mode probe |
 | `POST /api/chat` (SSE) | one turn |
-| `GET /api/events` (SSE) | tool activity, telemetry, status, errors |
+| `GET /api/events` (SSE) | thinking, tool activity, telemetry, status, errors |
 | `GET /api/sessions` | sidebar list (`include_archived`, title/pinned/archived flattened) |
 | `GET /api/session/current` | active transcript (`session_id` optional) |
 | `GET /api/session/{id}` | one transcript, timestamps included (`limit`, `before_id`) |
@@ -117,9 +117,18 @@ missing` badge, because the API exposes no persona route.
 | `PATCH /api/session/{id}` | title / pinned / archived |
 | `DELETE /api/session/{id}` | drop the session and its transcript |
 | `GET /api/tokens` | usage in the inspector |
-| `GET /api/tools` | builtin tool names + descriptions |
-| `GET /api/skills` | skills and workspace root |
-| `GET /api/skills/{name}` | full SKILL.md body + raw text for the detail pane |
+| `GET /api/tools` | tool names, descriptions, `source` group, `enabled` |
+| `PATCH /api/tools/{name}` | enable/disable one tool (`.ade/tools.json`) |
+| `GET /api/question` | pending `question` asks (pending only) |
+| `POST /api/question/{id}` | answer a waiting ask (`{"answer": "..."}`) |
+| `GET /api/skills` | skills, `enabled` per row, and workspace root |
+| `GET /api/skills/{name}` | full SKILL.md body + raw text |
+| `PATCH /api/skills/{name}` | enable/disable one skill (`.disabled` marker) |
+| `GET /api/browser/status` | viewer state: open, URL, title, viewport, last action |
+| `GET /api/browser/frame` | latest page frame as JPEG; `?after=N` → 204 when unchanged |
+| `POST /api/browser/prewarm` | launch Chromium on about:blank (viewer open) |
+| `POST /api/browser/input` | mouse/wheel/text/key forwarded to the page |
+| `POST /api/browser/navigate\|back\|reload` | viewer address row and controls |
 | `GET /api/mcp/servers` | registry list |
 | `POST/PATCH/DELETE /api/mcp/servers/{id}` | registry CRUD |
 | `POST /api/mcp/servers/{id}/test` | record/probe validation |
@@ -134,9 +143,26 @@ missing` badge, because the API exposes no persona route.
 
 ### What the API actually does (and the UI reflects)
 
+- **The browser viewer is a mirror, not a browser.** `BrowserWindow` polls
+  `GET /api/browser/frame?after=<id>` every 50 ms into an aspect-fit image and
+  posts clicks, scroll, text and common keys to `/api/browser/input`; Python
+  owns the page. A 204 means the frame id is unchanged, so static pages cost
+  no decode. The engine is headless, so no Chromium window appears; opening
+  the window prewarms it (`POST /api/browser/prewarm`). The window opens from
+  the sheet's browser button or automatically on a `browser_open` tool event.
+  Closing it does not stop automation.
 - **Chat is one SSE delta per model turn, not token streaming.** Live text
   arrives at the end of `runtime.respond`. The 18–45ms token reveal exists only
   in demo mode.
+- **The model's thinking streams live on the event stream.** `runtime.respond`
+  now drives the adapter's sync stream (`OpenAIModel.stream_sync`) and emits
+  `thinking` events with `{text, elapsed, done}` — a growing snapshot of the
+  step's reasoning every ~0.4s, then one `done` snapshot. The client shows it in
+  a card while the step runs and attaches it to that step when it closes, so the
+  finished "Worked for …" trace still carries every step's thinking. Adapters
+  without `stream_sync` (Ollama, the fake) fall back to `complete` and get no
+  live thinking. Traces stay session-local: they are not stored per message, so
+  a restored chat shows prose only.
 - **`/api/chat` and `/api/events` both emit `message.delta`, with different
   payloads.** The client owns assistant text from `/api/chat` and ignores
   `message.delta` on the event stream. Tool activity comes only from
@@ -148,30 +174,46 @@ missing` badge, because the API exposes no persona route.
   says Queue, not Steer.
 - **No streaming tool calls.** A turn with tool calls is returned as one final
   text delta; tool events still arrive on the control stream.
-- **Session replay restores text and timestamps, nothing more.** Tool calls,
-  blocked gates, reasoning, and attachments are never stored per message, so a
-  reloaded chat shows prose plus its original times. Restoring is
+- **Session replay restores text, timestamps and the turn trace.** Each
+  assistant row carries `trace` (`[{title, detail, thinking, seconds, at}]`), so
+  a reloaded chat still shows its `Worked for …` disclosure with every step's
+  thinking. Blocked gates, attachments and tool output beyond the step summary
+  are still never stored per message. Restoring is
   `POST /api/session/restore` **then** `GET /api/session/{id}` — the restore
   body carries an integer count, so the client validates the status and does not
   decode it (a strict `[String: String]` decode there broke every click and is
   the reason history looked dead).
 - **Errors are SSE events**, not HTTP statuses: `event: error` with `{"message": ...}`.
 
+The `question` tool raises a `question.request` event
+(`{id, header, question, options:[{label, description}], multiple}`) and blocks
+the turn until `POST /api/question/{id}` answers it. The client presents
+`QuestionSheet` and clears the ask on answer or Skip (empty answer); because
+`/api/events` does not replay history, `loadLive` also calls
+`GET /api/question` once to recover an ask that arrived before launch.
+- **Learning progress is real.** `status: learn` events carry
+  `metadata.target` and `stage` (`propose`/`validate`/`evaluate`/`commit`/`done`),
+  plus `index`/`k` for candidates. The sidebar's learning indicator appears only
+  while a pass is running: a compositor-only circling arc, a four-stage progress
+  bar and a percentage (25% per started stage, 0 while judging). Its tooltip and
+  accessibility value name the target, stage, candidate count and percent. It
+  disappears on done, so no final summary remains in the header.
+
 ### Routes that do not exist yet
 
-These show `Not wired` cards rather than fabricated data:
+These have no route, so the views show empty states rather than fabricated data:
 
 | Surface | Missing route |
 |---|---|
 | Learning lessons | `GET /api/lessons` (`runs/lessons.jsonl` is real, unread by the API) |
 | Runtime status | `GET /api/status` (model, base URL, persona, learn targets) |
 | Persona profiles | `GET /api/persona`, profile writes |
-| Workspace / diff | `GET /api/workspace/*`, git diff |
-| Workflows | `POST /api/workflows/run` (no engine wired into `build()`) |
+| Workspace diff | git diff (the Code section reads and writes the picked folder directly) |
+| Settings shells | Subagents, Commands, Hooks, Usage stats, Archive management have no routes yet |
 | Ephemeral mode | a `remember: false` turn flag |
 
-Actuation is not a UI control: `body_write` is the agent's tool, and the Body
-tab shows the telemetry a limb returned rather than pretending a pin panel
+Actuation is not a UI control: `body_write` is the agent's tool, and the
+Settings → Body shows the telemetry a limb returned rather than pretending a pin panel
 exists. A high-risk limb still refuses every write until an approval surface
 lands.
 
@@ -183,14 +225,19 @@ lands.
 
 | Keys | Action |
 |---|---|
-| `⌘1` … `⌘7` | Home, Body, Learning, Workflows, Tools & MCP, Memory & Persona, Code |
-| `⌘N` | New session |
+| `⌘1` … `⌘5` | New task, Dashboard, Learning, Code, 3D |
+| `⌘N` | New task |
 | `⌘K` | Quick search / command palette |
 | `↑` / `↓` | Move the command-palette selection |
 | `⏎` | Run the selected palette result |
 | `⌘\` | Toggle sidebar |
 | `⌥Space` | Quick Entry panel (Carbon global hotkey) |
-| `⌘,` | Runtime settings |
+| `⌘,` | Settings |
+| `⇧⌘N` | New file in the Code section |
+| `⌘S` | Save the open Code file |
+| `⌥⌘X` / `⌥⌘C` / `⌥⌘V` | Cut / copy / paste a file in the Code tree |
+| `⌥⌘I` | Code assistant |
+| `⌘=` / `⌘-` / `⌘0` | Editor text size up / down / reset |
 | `⏎` / `⇧⏎` / `⌘⏎` | Send / newline / queue |
 | `esc` | Close palette or quick entry |
 
@@ -198,31 +245,66 @@ lands.
 silently; the menu item still opens Quick Entry.
 
 The sidebar starts visible. It is a layout column, not an overlay: `⌘\` or the
-dock's layout button adds or drops its 260pt column and the workspace reflows
-beside it. Its content is context-aware — Home lists sessions; every feature tab
-hosts that tab's rail in the title band (a compact New session icon replaces the
-Home card).
-hosts that tab's rail (limbs, lessons, pipelines, tools, patterns, workspace
-files), so the tab itself is only the focused detail pane.
+sidebar's toggle adds or drops its 240pt column. Its top row carries the window
+controls, the sidebar toggle and the learning indicator; below it are New task,
+Dashboard, Learning, Code and 3D, a hairline, then the Task list (the search
+icon opens the ⌘K palette). The five section rows are the navigation. The Task
+list keeps pinned and date groups plus an Archived group; rows are one line
+(title, unread dot, age) and every row restores its transcript and lands on New
+task. The footer is the workspace chip, the mark and name, the appearance
+toggle and the settings gear.
 
-### Settings sheet
+The workspace itself is an inset rounded sheet on the window's glass, not a
+full-bleed page: the sheet has its own 44pt top bar (the task or page title on
+the left; browser, body telemetry and live logs on the right), a 12pt radius and
+an 8pt gap on the top, trailing and bottom edges. The sidebar and the window
+backdrop stay translucent; the sheet stays opaque.
 
-`⌘,` opens a fixed 620×690 sheet laid out as shadcn cards: a header with the
-live/demo status chip, a scrolling body, and a footer carrying the connection
-line plus Close.
+Each section carries its own context rail inside the sheet, beside the detail:
+Learning keeps its 220pt intake + lesson rail and Code keeps the 220pt workspace
+tree. **Dashboard is an empty surface** — its title over the sheet canvas,
+deliberately cleared for a redesign. The limb list, connection card, telemetry
+and runtime events live in **Settings → Agent capabilities → Body**, where the
+limb list is a card above the detail. The Code workspace header carries a folder
+`+` when nothing is mounted and an ellipsis menu otherwise (`Choose Folder…`, the
+recent folders, `Disconnect` — the same menu the composer's workspace row uses).
+The Code detail's empty state lists those recents too.
 
-- **Runtime bridge** — port field with Reconnect, and the start command with a
-  copy button.
-- **Model provider** — a 2×2 toggle group of provider tiles (OpenRouter,
-  Ollama, OpenAI, Custom) above Field-style inputs for base URL, model, and a
-  write-only key. Save enables only when the form is dirty, the runtime is live,
-  and the URL starts with `http(s)`; the inline state reads Unsaved / Saved /
-  Could not.
-- **Appearance** — segmented theme picker.
+The app opens on New task every launch; the previous transcript is not restored.
+`⌘N` and the sidebar's New task row start a fresh task (disabled while a turn is
+streaming). Clicking a task restores it and returns to New task.
 
-The sheet uses `Theme` semantic roles and the role type scale only: no raw
-colors, nothing below 12pt, 24pt minimum hit targets, and Reduce Motion turns
-off the provider-selection transition.
+### Settings surface
+
+`⌘,` opens a full-window Settings surface: a 240pt grouped sidebar (top row =
+window controls, then `Back to task`) and one inset page sheet. `⌘,` again or
+the gear returns to the task. The sidebar footer carries the mark, Live/Demo
+status and the endpoint. The sheet's top bar shows the breadcrumb
+(`Settings / <page>`) and the same browser/telemetry/log utilities; the page
+title is the 34pt serif hero inside the sheet.
+
+- **Basics** — General (Runtime bridge: port, Reconnect, start command + copy),
+  Appearance (light/dark), Model settings (provider tiles, base URL, model,
+  write-only key, Save, Local-only callout), Keyboard shortcuts (the full list
+  of wired keys).
+- **Agent capabilities** — Memory & Persona (the OCEAN/pattern card and the
+  passive-learning toggle in one centered column, no inner rail), Body (the
+  limb list as a card above the connection card, telemetry and runtime events;
+  the register sheet lives here), Subagents
+  (shell), Plugins (tool catalog grouped by source in collapsible sections,
+  with search and a real enable switch per tool), MCP servers (search + count,
+  `New`, and a row per server with a transport line, a real enable switch and a
+  Test/Delete menu), Skills (searchable list in the main window: scope/count
+  pills, an enable switch per row, and a click-to-read description sheet),
+  Commands (shell), Hooks (shell).
+- **Data and statistics** — Usage stats (shell), Archive management (shell).
+
+Settings sheets are opaque `Theme.card` on the inset sheet; the page content is
+one 760pt column centered in the pane — no settings page uses an inner sidebar.
+Skill enablement is real: the switch writes a `.disabled` marker in the skill
+directory through `PATCH /api/skills/{name}`, and a disabled skill leaves the
+agent's skill context and refuses `load_skill`. MCP enablement is real too: the
+switch writes `PATCH /api/mcp/servers/{id}` and the changed row is refetched.
 
 ### Composer
 
@@ -231,12 +313,46 @@ undo, and dictation keep working. `insertNewline:` and `cancelOperation:` are
 intercepted in `doCommand(by:)`; Return sends, Shift-Return inserts a newline,
 Command-Return queues.
 
+- The card opens with a workspace row (folder icon, mounted name, chevron)
+  above one hairline; the prompt follows, then a plain `+ / Models /
+  Intelligence` strip with the amethyst send at the trailing edge. The old
+  workspace chip below the card and the purple bloom are gone.
 - The input grows 44 → 200pt from the text container's used height.
 - `/` shows local command suggestions. Commands are handled client-side:
-  `/home`, `/body`, `/learning`, `/workflows`, `/mcp`, `/memory`, `/code`,
-  `/new`, `/clear`, `/help`. Anything else is sent as a normal prompt.
+  `/dashboard` (or `/body`), `/learning`, `/workflows` (Learning's data intake),
+  `/mcp`, `/memory`, `/code`, `/settings`, `/shortcuts`, `/new`, `/clear`,
+  `/help`. Anything else is sent as a normal prompt.
 - Attachments (files, demo devices, workflow references) are folded into the
   prompt as an "Attached context" block; the chat route accepts text only.
+
+### Code section
+
+The Code section is the one editable surface; every file operation goes through
+`AppState.workspaceURL`, which refuses absolute paths, `..` traversal, and
+symlinks that resolve outside the mounted folder. The rail's rows carry a
+context menu (New File/New Folder on folders, Paste Into Folder, Cut, Copy,
+Rename…, Move to Trash) and the app has a **Code** menu with the same actions so
+each one has a keyboard path. Delete goes to the macOS Trash, never `unlink`.
+
+The editor is an `NSTextView` with undo and the platform key bindings; `⌘S`
+writes the file and clears its dirty mark. `⌘=` / `⌘-` / `⌘0` resize its text
+(10–28pt, so 14pt reaches 200%), which is the app's answer to WCAG 1.4.4.
+Edits live in `codeDrafts` per path,
+so switching files never loses work and no "discard changes?" dialog is needed;
+the rail shows an accent dot for an unsaved file and the toolbar shows
+`Unsaved`. Drafts do not survive relaunch. Binary or unreadable files open
+read-only (`isCodeSentinel`) so a read error can never be saved back over the
+file.
+
+The **code assistant** is a bottom drawer (`⌥⌘I`, Escape closes), not a card in
+the page. It sends the open file and any selected text with the question to
+`POST /api/code/assist` and shows the reply as Markdown; each reply can be
+copied, inserted at the caret, or swapped for the selection, which applies an
+unsaved edit. It needs the live runtime — demo mode says so instead of faking a
+reply.
+
+Caps: 256 KB source preview, depth 6 / 3000 entries in the tree, no syntax
+highlighting, no line numbers and no in-folder search.
 
 ### Turn trace
 
@@ -247,14 +363,16 @@ disclosure that stopped/failed turns always had, so the trace stays
 inspectable after the model has answered. Steps are session-local: the backend
 stores role/content only, so a restored transcript has no steps.
 
-### New chat
+### New task
 
-A new chat is a landing composition, not a bottom-docked composer
+A new task is a landing composition, not a bottom-docked composer
 (`NewChatLanding.swift`). The hero (app mark, title, composer, quick-start
-chips) is centred in the page; a past session is reached from the sidebar or
-the ⌘K palette instead of a bottom band.
+chips) is centred in the page; a past task is reached from the sidebar or
+the ⌘K palette instead of a bottom band. The wordmark reads **A.P.R.I.L.**
+with **Adaptive Personal Reasoning & Interaction Layer** beneath it.
 
 - Below 700pt the view falls back to a scrolling column so the hero cannot clip.
+- The app opens here every launch. The previous transcript is not restored.
 
 The mark is `LogoMark`, which loads `logo-mark.png` from the bundle (the same
 flame black hole as the app icon).
@@ -298,10 +416,10 @@ Pin/Unpin, Rename…, Archive/Unarchive, Delete… (confirmed), and Copy session
 - Subagent pipeline mode and Harness² probe-depth pickers — neither is a
   per-turn API parameter.
 - Mid-turn steering. Stop is client-side; ⌘⏎ queues after the turn.
-- Resizable sidebar (fixed 260pt). No "open in new window", projects, sections,
-  or cross-device sync — the app has a single window and no project model.
-  Search across transcripts is not built; only the ⌘K palette over session
-  titles.
+- Resizable sidebar (fixed 240pt). No "open in new window", projects, sections,
+  or cross-device sync — one main window plus the browser viewer, and no
+  project model. Search across transcripts is not built; only the ⌘K palette
+  over session titles.
 - Message versioning/branching; Retry appends a new turn.
 - Line-level PR comments; review notes are local strings.
 
@@ -317,22 +435,29 @@ apps/april-mac/
 └── Sources/AprilDesktop/
     ├── AprilDesktopApp.swift     @main, Window scene, commands, AppDelegate,
     │                             window config, debug self-check
-    ├── ContentView.swift         shell, tab routing, overlays, sheets
+    ├── ContentView.swift         shell, inset content sheet, section routing,
+    │                             Settings takeover, sheets
     ├── ThemeTokens.swift         palette, type, radii, motion, shared controls
     ├── Models.swift              @Observable AppState, all domain models
     ├── MockData.swift            fixtures + canned demo turns
     ├── AprilRuntimeClient.swift  URLSession + SSE, live routes, demo stream
-    ├── TopDockBarView.swift      titlebar/dock, runtime pill, tab matcher
-    ├── SidebarView.swift         context sidebar: session list or the tab rail,
-    │                             pinning, footer, theme
+    ├── TopDockBarView.swift      sheet utilities, window controls, learning
+    │                             indicator, body telemetry popover
+    ├── SidebarView.swift         navigation + Task list, pinning, footer, theme
     ├── ChatCanvasView.swift      transcript, markdown renderer, tool/gate cards
-    ├── NewChatLanding.swift      new-chat greeting, composer, starters, recents
+    ├── NewChatLanding.swift      new-task greeting, composer, starters
+    ├── BrowserWindow.swift       APRIL-owned viewer for the Playwright page:
+    │                             screencast image, input forwarding, address bar
     ├── ComposerView.swift        input, attachments, suggestions, send states
     ├── NativePromptTextView.swift  NSTextView bridge
     ├── AprilSparkleView.swift    living mark + sparkline
-    ├── FeatureTabsView.swift     Body, Learning, Workflows, Tools, Memory, Code
-    └── OverlaysAndModals.swift   palette, inspector, settings, MCP add,
-                                  artifact sheet, Quick Entry panel + hotkey
+    ├── FeatureTabsView.swift     Dashboard shell, Body detail, Learning, Memory detail, Code,
+    │                             section rails and shared page chrome
+    ├── SettingsView.swift        full-window Settings: grouped sidebar, pages,
+    │                             provider / MCP / skills / memory
+    ├── PurpleScrollBar.swift     trackless purple scroll thumb for vertical scrolls
+    └── OverlaysAndModals.swift   palette, MCP add, artifact sheet,
+                                  Quick Entry panel + hotkey
 ```
 
 ### State and concurrency
@@ -363,13 +488,43 @@ The sidebar sun/moon button flips it; the stored choice wins on later launches.
 
 ### Window
 
-`Window("APRIL", id: "main")` + `.windowStyle(.hiddenTitleBar)`. The 52pt dock
-draws its own 14pt red/yellow/green controls at the leading edge so they centre
-in the bar; the native titlebar buttons are hidden. Hover shows ×/−/expand,
+The window is non-opaque with a clear backing; its content backdrop is an
+`underWindowBackground` vibrancy view blending behind the window under the
+`Theme.windowGlass` charcoal tint (10% light / 55% dark), so the desktop and
+other apps show through the blur. The sidebar draws its own 14pt
+red/yellow/green controls at the top of its 44pt header so they sit inside the
+rail; the native titlebar buttons are hidden. Hover shows ×/−/expand,
 Option-click on green zooms instead of entering full screen, and the cluster
 dims when the window is inactive. A visibility guard centers the window only
-when its restored frame has no usable slice on any attached display. Sidebar
-width is fixed at 260pt.
+when its restored frame has no usable slice on any attached display. The
+sidebar is 240pt; the section rail is 220pt and Settings' sidebar is 240pt.
+
+The sheet's 44pt top bar carries the task/page title on the leading edge and
+three icon buttons on the trailing edge: **browser** (`globe`), **body
+telemetry** (`sensor.tag.radiowaves.forward`) and **live logs**
+(`info.circle`, `⌘I`). Body telemetry opens `BodyTelemetryPopover` as a 620pt
+popover anchored to the button — limb chips, the link sparkline with `Probe`,
+the last probed metrics, and risk/kind/transport/source for the selected limb.
+It reads `app.devices` and `app.bodyPane`, the same state the Body page uses, so
+picking a limb in one selects it in the other; an empty body shows "No limb
+registered". Nothing is open on launch and nothing is remembered. When the
+sidebar is hidden, a sidebar button joins the leading edge of that row.
+
+The **live log** (300pt trailing overlay, clipped inside the content sheet) is
+the runtime bus, not a chat log:
+`message.start/delta/done` and `thinking` never enter it. It has two scopes —
+**This chat** and **App**. Chat scope is keyed by the session id the backend
+stamps on every event emitted during a turn: switching tasks swaps the rows, a
+new task starts empty, and each chat's history is seeded from
+`GET /api/events/history?session_id=…` when it is opened. App scope holds the
+events that belong to no chat (reflection/workflow intake, startup, dashboard
+reads); it is live-only. Each row carries a 24-hour clock and a category tag —
+Tools, Runtime, Errors, Body, Learning, Logs — and the chip row under the scope
+tabs filters by category with live counts. Consecutive rows with the same event
+type and subject fold into one `×N` row (errors never fold); clicking the row
+expands the members. It scrolls to the newest entry on open, on scope/filter
+change, and as rows arrive. The backend must be restarted with this build:
+events recorded before it are untagged and belong to no view.
 
 ---
 
@@ -377,31 +532,37 @@ width is fixed at 260pt.
 
 | Token | Light | Dark |
 |---|---|---|
-| Canvas | `#FFFFFF` | `#000000` |
-| Sidebar / dock | `#F7F7F8` | `#000000` |
-| Card / composer | `#FFFFFF` | `#0D0D0F` |
-| Hover | `#F0F0F2` | `#17171A` |
-| Prompt pill | `#F4F4F5` | `#141416` |
-| Hairline | `#E4E4E7` | `#26262A` |
-| Primary ink | `#09090B` | `#FAFAFA` |
-| Body text | `#3F3F46` | `#C9C9CE` |
-| Muted | `#52525B` | `#A1A1AA` |
+| Canvas | `#F8F8F8` | `#161616` |
+| Content sheet | `#FFFFFF` | `#202020` |
+| Sidebar | `#F0F0F0` | `#161616` |
+| Card / composer | `#FFFFFF` | `#2B2B2B` |
+| Hover | `#0D0D0D` @ 6% | `#FFFFFF` @ 7% |
+| Prompt pill | `#F0F0F0` | `#2B2B2B` |
+| Hairline | `#0D0D0D` @ 10% | `#FFFFFF` @ 10% |
+| Input border | `#8A8A8A` | `#7A7A7A` |
+| Primary ink | `#171717` | `#E9E9E9` |
+| Body text | `#404040` | `#B8B8B8` |
+| Muted | `#737373` | `#8C8C8C` |
 | Accent (amethyst) | `#7B3FA0` | `#B98FE8` |
-| On accent | `#FFFFFF` | `#09090B` |
-| Glass charcoal tint | `#16171A` @ 15% | `#16171A` @ 75% |
+| On accent | `#FFFFFF` | `#171717` |
+| Window glass tint | `#16171A` @ 10% | `#16171A` @ 55% |
+| Sidebar glass tint | `#16171A` @ 5% | `#16171A` @ 30% |
 
 Three colours: white, black, and one amethyst. Every grey above is a tint of the
-first two; there is no second or third hue.
+first two; there is no second or third hue. The shell's surfaces follow the
+ZCode reference: a near-black window, one step lighter content sheet, a glass
+sidebar, and cards one step lighter again; the amethyst is reserved for the
+primary action, selection, focus, live state and the mark.
 
-- Type: New York serif for workspace headers and assistant prose; SF Pro for
-  chrome and prompts; SF Mono for code, telemetry, and diffs. Nothing renders
-  below 12pt; the debug self-check asserts the floor and that the scale never
-  inverts.
-- Radii: 8 / 12 / 16pt continuous superellipses.
+- Type: New York serif for page titles, workspace headers and assistant prose;
+  SF Pro for chrome, prompts and controls; SF Mono for code, telemetry, and
+  diffs. Nothing renders below 12pt; the debug self-check asserts the floor and
+  that the scale never inverts.
+- Radii: 8 / 12 / 14pt continuous superellipses (the sheet and composer use 14).
 - Controls follow shadcn's anatomy, not its CSS: `AprilButton`
   (primary/secondary/outline/ghost/link; xs/sm/md = 28/32/36pt), `Kbd`,
   `.fieldStyle()` inputs at 36pt, 16pt icons, a 2pt full-accent focus ring, and
-  disabled controls at 50%. Card padding stays 16pt here because the tabs are
+  disabled controls at 50%. Card padding stays 16pt here because the sections are
   information-dense.
 - Components ported from shadcn: `Card` with `CardHeader`/`CardContent`/
   `CardFooter` (`cardSurface()` is the shared border/fill), `Badge` (primary/
@@ -409,48 +570,62 @@ first two; there is no second or third hue.
   `Sidebar` with `SidebarGroup`/`SidebarItem`, `ChartContainer` + `BarChart`
   (the device sparkline is a filled chart), `EmptyState`, and `PageHeader`.
   Views compose these instead of drawing their own rounded rectangles.
-- Every feature tab is one `TabScaffold`: a page header over one scrolling
-  detail pane. The header is `TitleBand.height` tall and the sidebar header
-  matches it, so their hairlines meet as one line across the whole window;
-  Quick search sits in the sidebar content below that line. The rail lives in
-  the shared sidebar — `TabRail` renders the
-  current tab's grouped `SourceRow`s there — so opening the sidebar widens the
-  context instead of covering the detail. A `SourceGroupHeader` carries the
-  count or the group action (Browse, Add); a detail opens with `DetailHeader`
-  — uppercase eyebrow, New York title, optional trailing reading (address,
-  score, temperature, diff stat) — followed by the item's cards and any
-  supporting panels. Home is the exception: it is the chat surface, and its
-  sidebar content is the session list.
-- Glass: on macOS 26+ the glass surfaces use the native Liquid Glass effect
-  (`glassEffect`, which refracts/lenses the backdrop, not just blur+brighten).
-  `glassPanel()` backs the sidebar and the dock with the clearer `.clear`
-  glass variant, tinted by the charcoal token
-  (`#16171A` at 15% light / 75% dark) so it is smoky but still see-through;
-  `glassSurface()` / `glassCapsule()` back tabs, the ⌘K palette, and quick
-  entry. Sheet windows keep
-  `GlassWindowBackground` (`.behindWindow`) plus
-  `.presentationBackground(.clear)`. On macOS 15–25 the same tokens fall back
-  to `NSVisualEffectView` material, a thin white lift, one 0.6pt border, and a
-  top-only specular stroke; Reduce Transparency forces the opaque card. Two
-  faint neutral light radials give the lens a backdrop. The sidebar mounts as a
-  layout column (the workspace reflows); the live log remains a trailing
-  overlay.
+- Each section is a `SectionScaffold`: a 220pt rail inside the sheet beside one
+  scrolling detail. The page title (34pt serif) is the first line of the scroll,
+  followed by the detail; there is no separate title band. The main sidebar has
+  a 44pt header (traffic lights, sidebar toggle, learning indicator), then the
+  five navigation rows, a hairline, and the Task list. A `SourceGroupHeader`
+  carries the count or the group action (Browse, Add); a detail opens with
+  `DetailHeader` — sentence-case eyebrow, serif title, optional trailing reading
+  (address, score, temperature, diff stat) — followed by the item's cards and
+  any supporting panels. New task is the chat surface and has no rail.
+- Scrollbars: vertical `ScrollView`s use `PurpleScrollBar`, a 4pt trackless
+  amethyst thumb with no outline and no gutter. It floats over the trailing
+  edge (9pt drag target), follows the clip bounds, and passes wheel events
+  through; native indicators stay hidden. Horizontal chip strips keep the
+  system indicator.
+- Glass: the window content backdrop is `NSVisualEffectView`
+  (`.underWindowBackground`, `.behindWindow`) over `Theme.windowGlass`
+  (charcoal at 10% light / 55% dark); the window is non-opaque, so other apps
+  and the desktop show through the blur. The sidebar is a `.sidebar` vibrancy
+  panel under `Theme.sidebarGlass` (`#16171A` at 5% light / 30% dark); the
+  content sheet is opaque `Theme.panel` with an 8pt gap on the top, trailing
+  and bottom edges, so the glass reads around it. The sheet itself has no
+  lensing: `glassPanel` is a plain vibrancy fill, and `glassSurface()` /
+  `glassCapsule()` are flat card surfaces for the palette, sheets and pills.
+  Reduce Transparency falls back to the opaque sidebar and card tokens. The
+  sidebar mounts as a layout column (the workspace reflows); the live log
+  remains a trailing overlay, clipped inside the sheet.
 
 ### Type scale
 
 | Role | Size | Face |
 |---|---|---|
-| Display | 32 | New York |
-| Title (tab pages) | 22 | New York |
+| Display / wordmark | 32 / 30 | New York |
+| Title (section pages) | 34 | New York |
 | Assistant H1 / H2 | 26 / 22 | New York |
-| Assistant H3 | 18 | SF Pro semibold |
+| Assistant H3 | 17 | SF Pro semibold |
 | Prose | 17 | New York |
 | Prompt / input | 16 | SF Pro |
 | UI default | 15 | SF Pro |
+| Overline (section labels, eyebrows) | 12 | SF Pro semibold |
 | Code | 14 / 13 | SF Mono |
 | Labels, badges, kbd | 13 / 12 | SF Pro / SF Mono |
 
-Page titles sit at 22pt so the item's 26pt detail header remains the hero.
+The page title is the first line of the sheet's scroll (34pt serif, one line,
+scaling down to 80% rather than clipping); the item's 26pt `DetailHeader` is the
+second step. There is no separate title band. The wordmark is the only place the
+serif is the hero: the New-task landing keeps `A.P.R.I.L.` at 30pt.
+
+The roles do not overlap. `overline` owns the section labels, card eyebrows and
+`DetailHeader`'s eyebrow; labels are sentence case (12pt semibold), not tracked
+uppercase. `micro` (13) is counts, badges, state words and trailing metadata; it
+never carries a sentence. Anything that reads as prose is `ui` (15) at `muted`,
+or `prose` (17, New York) in the transcript. The composer's `NSTextView` is 16pt
+to match `prompt`, so its placeholder and its text sit on the same baseline.
+Section headers are a single serif title: no subtitle line, and no status badge —
+a surface that has no route says so once, in its own empty state, instead of
+repeating it in the chrome.
 
 - One accent only. Amethyst marks live state, selection, the primary action,
   links, and focus. Status is carried by icon, label, fill weight, and
@@ -458,8 +633,7 @@ Page titles sit at 22pt so the item's 26pt detail header remains the hero.
   are no decorative gradients; the only gradients are the glass specular
   stroke and two faint neutral light radials behind the workspace that give
   the glass something to refract.
-- Motion: `spring(0.34, 0.88)` for layout/dock, `spring(0.22, 0.90)` for tab
-  selection, `spring(0.26, 0.84)` for overlays, 0.96 press scale at 0.10s.
+- Motion: `spring(0.34, 0.88)` for layout, `spring(0.26, 0.84)` for overlays, 0.96 press scale at 0.10s.
   Every app animation routes through `Motion.enabled(_:reduce:)`, so Reduce
   Motion makes them instant; the living mark stops. Status dots are static — a
   repeating SwiftUI pulse forced a full-window AppKit drag-region pass every
@@ -501,18 +675,20 @@ Built and launched on macOS 27 with Swift 6.4.2 / CLT SDK 26.5:
 
 - Release `.app` builds and launches.
 - Debug self-check asserts the markdown block parser, persona temperature
-  (0.69), and the demo "poll nodes" turn.
-- Demo mode: Home transcript, markdown/code/table, tool pills, persona gate
-  card, artifact sheet, all seven tabs, command palette, Quick Entry panel.
+  (0.69), the demo "poll nodes" turn, the nav order (New task, Dashboard,
+  Learning, Code, 3D), the settings group order, and the type floor.
+- Demo mode: New task landing and a transcript, markdown/code/table, tool pills,
+  persona gate card, artifact sheet, all five sections, command palette, Quick
+  Entry panel, and the Settings pages.
 - Live mode against `python3 -m april.cli.main --api`: `/healthz`, sessions,
-  tools, MCP list, patterns, `/api/events` subscription; runtime pill flips
-  accent; Body lists the mounted limbs and the registration form adds/removes
+  tools, MCP list, patterns, `/api/events` subscription; Settings → Body lists the
+  mounted limbs and the registration form adds/removes
   through `/api/body` (verified against a loopback HTTP limb: add → probe →
   the agent's `body_read` sees it → delete).
 - Light and dark appearances rendered.
-- Sidebar reflow: on Body with the sidebar open the detail's scroll area starts
-  at x=333 (260pt sidebar + window edge); hiding the sidebar moved it to x=73,
-  and the sidebar hosted the Body rail ("LIMBS", "No limbs registered").
+- Three-column layout: 240pt sidebar + 220pt section rail + detail. At the
+  1120pt minimum the detail keeps 660pt (minus the sheet's 8pt gaps); the
+  Settings surface uses 240pt for its sidebar and 760pt max form width.
 
 Not verified in this environment:
 
@@ -528,11 +704,16 @@ Not verified in this environment:
 1. Add the route in `april/api/app.py` with a test in `tests/test_april_api.py`.
 2. Add a decode struct + method in `AprilRuntimeClient`.
 3. Load it in `AppState.loadLive()`, and clear the corresponding fixture.
-4. Render it; if the route is absent, keep the `Not wired` card.
+4. Render it; if the route is absent, show an honest empty state.
 
 Do not add fixture data to live mode "just to show the screen". The point of
 this client is that live and demo are visibly different.
 
-For a new tab: add a `TopDockTab` case (title, icon, shortcut), a switch arm in
-`ContentView`, and the view in `FeatureTabsView`. Update the shortcut table here
-and the `Navigate` menu is generated from `allCases`.
+For a new section: add an `AppSection` case (title, icon; the shortcut derives
+from the order), a switch arm in `ContentView`, and the view in
+`FeatureTabsView`. The sidebar and the `Navigate` menu are generated from
+`allCases`; keep the rail inside the section content.
+
+For a new Settings page: add a `SettingsPage` case (title, icon, group) and a
+page in `SettingsView`; the grouped sidebar and the self-check order follow the
+enum. The `Keyboard shortcuts` page must be updated with any new key.

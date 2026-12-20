@@ -1,6 +1,7 @@
 # APRIL
 
-An assistant with a body — the body is the networked physical world.
+**APRIL: Adaptive Personal Reasoning & Interaction Layer** — an assistant with a body; the body is
+the networked physical world.
 
 APRIL is a Python agent runtime with four seams:
 
@@ -77,7 +78,7 @@ april/
 apps/april-mac/   # native SwiftUI client (see docs/frontend.md)
 ```
 
-Reference clones live at `docs/Ref/ZCode` and `docs/Ref/harness2` (git-ignored).
+Reference clone lives at `docs/Ref/harness2` (git-ignored).
 
 ## Tests
 

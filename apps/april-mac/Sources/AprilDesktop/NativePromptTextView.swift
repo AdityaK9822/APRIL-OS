@@ -9,7 +9,6 @@ import AppKit
 struct NativePromptTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var height: CGFloat
-    var placeholder: String
     var onSend: () -> Void
     var onQueue: () -> Void
     var onEscape: () -> Void
@@ -35,7 +34,7 @@ struct NativePromptTextView: NSViewRepresentable {
         textView.isContinuousSpellCheckingEnabled = false
         textView.drawsBackground = false
         textView.allowsUndo = true
-        textView.font = NSFont.systemFont(ofSize: 15)
+        textView.font = NSFont.systemFont(ofSize: 16)
         textView.textColor = .labelColor
         textView.insertionPointColor = .controlAccentColor
         textView.textContainerInset = NSSize(width: 0, height: 12)

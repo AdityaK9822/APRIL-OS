@@ -54,8 +54,12 @@ class SQLiteMemory:
             "role TEXT NOT NULL, content TEXT, "
             "timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, "
             "processed BOOLEAN DEFAULT 0, "
-            "created_at DATETIME DEFAULT CURRENT_TIMESTAMP)"
+            "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, "
+            "trace TEXT)"
         )
+        columns = {row[1] for row in self._fetchall("PRAGMA table_info(conversations)")}
+        if columns and "trace" not in columns:
+            self._execute("ALTER TABLE conversations ADD COLUMN trace TEXT")
         self._execute(
             "CREATE INDEX IF NOT EXISTS idx_conversations_session "
             "ON conversations(session_id)"
@@ -122,9 +126,15 @@ class SQLiteMemory:
                 (turn.session_id, "{}"),
             )
             cursor = self._conn.execute(
-                "INSERT INTO conversations (session_id, role, content, timestamp) "
-                "VALUES (?, ?, ?, ?)",
-                (turn.session_id, turn.role, turn.content, datetime.now().isoformat()),
+                "INSERT INTO conversations (session_id, role, content, timestamp, trace) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    turn.session_id,
+                    turn.role,
+                    turn.content,
+                    datetime.now().isoformat(),
+                    json.dumps(turn.trace) if turn.trace else None,
+                ),
             )
             self._conn.commit()
             return cursor.lastrowid
@@ -145,7 +155,18 @@ class SQLiteMemory:
                 "ORDER BY id DESC LIMIT ?",
                 (session_id, limit),
             )
-        return [dict(row) for row in reversed(rows)]
+        return [self._row(dict(row)) for row in reversed(rows)]
+
+    @staticmethod
+    def _row(row: dict) -> dict:
+        """Decode the trace column so both stores hand back the same shape."""
+        trace = row.get("trace")
+        if isinstance(trace, str):
+            try:
+                row["trace"] = json.loads(trace)
+            except json.JSONDecodeError:
+                row["trace"] = []
+        return row
 
     def unprocessed(self, session_id: str | None = None) -> list[dict]:
         if session_id:

@@ -220,8 +220,9 @@ enum MockData {
     static let slashHelp = """
     Local commands handled by the client (nothing is sent to the model):
 
-    - `/body`, `/learning`, `/workflows`, `/mcp`, `/memory`, `/code`, `/home` — switch tabs
-    - `/new` or `/clear` — start a session
+    - `/dashboard` (or `/body`), `/learning`, `/workflows`, `/mcp`, `/memory`, `/code` — open a section
+    - `/settings`, `/shortcuts` — open Settings
+    - `/new` or `/clear` — start a new task
     - `/help` — this list
 
     Anything else — including `/probe` — is sent as a normal prompt.
@@ -275,12 +276,12 @@ enum MockData {
     ]
 
     static let deviceEvents: [RunEvent] = [
-        RunEvent(type: "telemetry", message: #"esp32-env-02 {"temperature_c": 29.1, "lux": 1720}"#),
+        RunEvent(type: "telemetry", message: #"esp32-env-02 {"temperature_c": 29.1, "lux": 1720}"#, category: .body),
         RunEvent(type: "status", message: "esp32-cam-01 frame 18,204 · 24 ms"),
-        RunEvent(type: "telemetry", message: #"esp32-arm-03 {"servo_deg": 12, "current_a": 0.4, "armed": false}"#),
-        RunEvent(type: "log", message: "body.read: 3/3 devices answered"),
-        RunEvent(type: "telemetry", message: #"esp32-env-02 {"temperature_c": 29.1, "humidity": 41}"#),
-        RunEvent(type: "status", message: "risk policy: esp32-arm-03 is high-risk; actuation not wired")
+        RunEvent(type: "telemetry", message: #"esp32-arm-03 {"servo_deg": 12, "current_a": 0.4, "armed": false}"#, category: .body),
+        RunEvent(type: "log", message: "body.read: 3/3 devices answered", category: .system),
+        RunEvent(type: "telemetry", message: #"esp32-env-02 {"temperature_c": 29.1, "humidity": 41}"#, category: .body),
+        RunEvent(type: "status", message: "risk policy: esp32-arm-03 is high-risk; body_write refused")
     ]
 
     // MARK: Learning
@@ -355,15 +356,7 @@ enum MockData {
         MCPServerItem(id: "search", name: "search", transport: "http", command: "", url: "http://127.0.0.1:7801/mcp", enabled: false, tools: 3)
     ]
 
-    static let tools: [ToolItem] = [
-        ToolItem(name: "shell_execute", description: "Run a shell command in the workspace and return its echoed output."),
-        ToolItem(name: "read_file", description: "Read a UTF-8 file inside the workspace."),
-        ToolItem(name: "write_file", description: "Write a file inside the workspace."),
-        ToolItem(name: "list_dir", description: "List one directory inside the workspace."),
-        ToolItem(name: "load_skill", description: "Load a skill's instructions by name."),
-        ToolItem(name: "run_subagent", description: "Run a named subagent profile over a task."),
-        ToolItem(name: "mcp__filesystem__read", description: "Read a file through the filesystem MCP server.")
-    ]
+    static let tools: [ToolItem] = []
 
     static let skills: [SkillItem] = [
         SkillItem(name: "device-audit", description: "Poll networked devices and write a fail-closed audit.", scope: "module:body"),
@@ -524,13 +517,9 @@ enum MockData {
             python3 -m april.cli.main --api
             ```
 
-            Then hit **Reconnect** in the runtime pill. The app reads `/healthz`, `/api/chat` (SSE), `/api/events`, sessions, tools, skills, MCP, and patterns.
+            Then hit **Reconnect** in Settings. The app reads `/healthz`, `/api/chat` (SSE), `/api/events`, sessions, tools, skills, MCP, body, and patterns.
 
-            What is **not** wired, and is labelled as such in the UI:
-
-            - Body telemetry has no route yet.
-            - Chat is a single delta per model turn, not token streaming.
-            - Stop cancels the client stream; the runtime may still finish the turn.
+            Stop cancels the client stream; the runtime may still finish the turn.
             """,
             steps: trace(seconds: 1.2),
             activities: [

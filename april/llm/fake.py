@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import AsyncIterator
+from typing import AsyncIterator, Iterator
 
 from .base import ChatReply, ChatRequest, Delta, ToolCallDelta
 
@@ -23,6 +23,25 @@ class FakeModel:
 
     def complete(self, req: ChatRequest) -> ChatReply:
         return self._next(req)
+
+    def stream_sync(self, req: ChatRequest) -> Iterator[Delta]:
+        """The same scripted reply in pieces, so the blocking turn path is real."""
+        reply = self._next(req)
+        for start in range(0, len(reply.reasoning), 24):
+            yield Delta(reasoning=reply.reasoning[start : start + 24])
+        words = reply.text.split(" ")
+        for index, word in enumerate(words):
+            suffix = " " if index < len(words) - 1 else ""
+            yield Delta(text=word + suffix)
+        for call in reply.tool_calls:
+            yield Delta(
+                tool_calls=[
+                    ToolCallDelta(
+                        index=0, id=call.id, name=call.name, arguments=call.arguments
+                    )
+                ]
+            )
+        yield Delta(usage=reply.usage, finish_reason=reply.finish_reason or "stop")
 
     async def stream(self, req: ChatRequest) -> AsyncIterator[Delta]:
         reply = self._next(req)

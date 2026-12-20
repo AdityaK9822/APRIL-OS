@@ -7,22 +7,39 @@ import SwiftUI
 /// views (NSTextView, NSVisualEffectView) and SwiftUI resolve the same value
 /// when the appearance flips — no theme object to thread through the tree.
 enum Theme {
-    static let canvas = adaptive(0xFFFFFF, 0x000000)
-    static let sidebar = adaptive(0xF7F7F8, 0x1C1E22)
-    static let card = adaptive(0xFFFFFF, 0x1C1E22)
-    static let hover = adaptive(0xF0F0F2, 0x26262A)
-    static let pill = adaptive(0xF4F4F5, 0x141416)
-    static let hairline = adaptive(0xE4E4E7, 0x26262A)
+    /// A near-black window, one step lighter content sheet, and a glass
+    /// sidebar. The hierarchy is luminance, not borders.
+    static let canvas = adaptive(0xF8F8F8, 0x161616)
+    /// The inset content sheet that carries every page.
+    static let panel = adaptive(0xFFFFFF, 0x202020)
+    static let sidebar = adaptive(0xF0F0F0, 0x161616)
+    static let card = adaptive(0xFFFFFF, 0x2B2B2B)
+    static let hover = adaptive(0x0D0D0D, 0xFFFFFF, lightAlpha: 0.06, darkAlpha: 0.07)
+    static let pill = adaptive(0xF0F0F0, 0x2B2B2B)
+    static let hairline = adaptive(0x0D0D0D, 0xFFFFFF, lightAlpha: 0.10, darkAlpha: 0.10)
     /// 3:1 against both the field fill and the card, per WCAG 1.4.11.
-    static let inputBorder = adaptive(0x878792, 0x70707A)
-    static let ink = adaptive(0x09090B, 0xFAFAFA)
-    static let bodyText = adaptive(0x3F3F46, 0xC9C9CE)
-    static let muted = adaptive(0x52525B, 0xA1A1AA)
+    static let inputBorder = adaptive(0x8A8A8A, 0x7A7A7A)
+    static let ink = adaptive(0x171717, 0xE9E9E9)
+    static let bodyText = adaptive(0x404040, 0xB8B8B8)
+    static let muted = adaptive(0x737373, 0x8C8C8C)
 
-    /// The only hue in the system: amethyst. #7B3FA0 clears AA as text on
-    /// white; #B98FE8 is the same stone under black.
+    /// The only hue in the system: amethyst, kept for the primary action,
+    /// selection, focus, live state and the mark.
     static let accent = adaptive(0x7B3FA0, 0xB98FE8)
-    static let onAccent = adaptive(0xFFFFFF, 0x09090B)
+    static let onAccent = adaptive(0xFFFFFF, 0x171717)
+
+    /// The primary action is amethyst; the shell's surfaces stay neutral.
+    static let primaryAction = accent
+    static let onPrimaryAction = onAccent
+
+    /// AppKit form of the accent for the custom scrollbar thumb; resolves
+    /// against the current appearance each time it is drawn.
+    static var accentNSColor: NSColor {
+        NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return NSColor(rgb: isDark ? 0xB98FE8 : 0x7B3FA0)
+        }
+    }
 
     static var accentSoft: Color { accent.opacity(0.12) }
 
@@ -43,38 +60,36 @@ enum Theme {
 /// shadcn semantic roles over the palette. Components use these names, never
 /// raw hues; the palette can be swapped without touching a control.
 extension Theme {
-    static var primary: Color { accent }
-    static var primaryForeground: Color { onAccent }
+    static var primary: Color { primaryAction }
+    static var primaryForeground: Color { onPrimaryAction }
     static var border: Color { hairline }
     /// Full accent so the 2pt focus ring clears the 3:1 non-text bar on both
     /// appearances; at 50% it measured 2.3:1 light / 2.6:1 dark.
     static var ring: Color { accent }
 
-    /// Glass tokens: a low white lift, a stronger active lift, one crisp edge
-    /// and a soft specular. All respect light/dark through `adaptive`.
-    static var glassTint: Color {
-        adaptive(0xFFFFFF, 0xFFFFFF, lightAlpha: 0.12, darkAlpha: 0.06)
-    }
-    static var glassActive: Color {
-        adaptive(0xFFFFFF, 0xFFFFFF, lightAlpha: 0.72, darkAlpha: 0.14)
-    }
-    static var glassBorder: Color {
-        adaptive(0x000000, 0xFFFFFF, lightAlpha: 0.08, darkAlpha: 0.14)
-    }
+    /// Flat stand-ins for the old glass tokens; the sidebar and window keep
+    /// their vibrancy through `sidebarGlass` / `windowGlass`.
+    static var glassTint: Color { card }
+    static var glassActive: Color { hover }
+    static var glassBorder: Color { hairline }
     static var glassHighlight: Color { Color.white.opacity(0.28) }
-    static var glassShadow: Color { Color.black.opacity(0.22) }
+    static var glassShadow: Color { .clear }
 
-    /// The one tint allowed on panel glass: a neutral charcoal that keeps the
-    /// lens smoky without hiding the backdrop.
-    static var glassCharcoal: Color {
-        adaptive(0x16171A, 0x16171A, lightAlpha: 0.15, darkAlpha: 0.75)
+    /// Translucent fills for the shell: the sidebar reads as glass over the
+    /// window backdrop, the content sheet stays opaque.
+    static var glassCharcoal: Color { canvas }
+    static var windowGlass: Color {
+        adaptive(0x16171A, 0x16171A, lightAlpha: 0.10, darkAlpha: 0.55)
+    }
+    static var sidebarGlass: Color {
+        adaptive(0x16171A, 0x16171A, lightAlpha: 0.05, darkAlpha: 0.30)
     }
 }
 
 enum Radius {
     static let sm: CGFloat = 8
     static let md: CGFloat = 12
-    static let lg: CGFloat = 16
+    static let lg: CGFloat = 14
 }
 
 /// shadcn control heights (36 / 32 / 28) mapped to points.
@@ -85,24 +100,23 @@ enum Control {
     static let icon: CGFloat = 16
 }
 
-/// The title band above the workspace. The sidebar header is the same height,
-/// so their hairlines land on one line across the window.
-enum TitleBand {
-    static let height: CGFloat = 64
-}
-
-/// Role-based scale. Nothing below 12pt; icon glyphs size themselves from
-/// `Control.icon` or explicitly.
+/// APRIL's editorial voice survives in the serif titles and prose; every
+/// control, label and metadata role stays SF Pro. Nothing below 12pt.
 enum Typeface {
     static let display = Font.system(size: 32, weight: .regular, design: .serif)
-    static let title = Font.system(size: 22, weight: .regular, design: .serif)
+    /// The A.P.R.I.L. wordmark and the hero title.
+    static let wordmark = Font.system(size: 30, weight: .regular, design: .serif)
+    static let title = Font.system(size: 34, weight: .regular, design: .serif)
     static let assistantHeading = Font.system(size: 26, weight: .semibold, design: .serif)
     static let assistantSubheading = Font.system(size: 22, weight: .medium, design: .serif)
-    static let h3 = Font.system(size: 18, weight: .semibold, design: .default)
+    static let h3 = Font.system(size: 17, weight: .semibold, design: .default)
     static let prose = Font.system(size: 17, weight: .regular, design: .serif)
     static let prompt = Font.system(size: 16, weight: .regular, design: .default)
     static let ui = Font.system(size: 15, weight: .regular, design: .default)
     static let uiMedium = Font.system(size: 15, weight: .medium, design: .default)
+    /// Uppercase section labels and detail eyebrows. Its own role so 13pt
+    /// medium can stay what it is: counts, badges and trailing metadata.
+    static let overline = Font.system(size: 12, weight: .semibold, design: .default)
     static let micro = Font.system(size: 13, weight: .medium, design: .default)
     static let mono = Font.system(size: 14, weight: .regular, design: .monospaced)
     static let meta = Font.system(size: 13, weight: .regular, design: .monospaced)
@@ -113,14 +127,13 @@ enum Typeface {
     static let monoLineSpacing: CGFloat = 5
 
     /// Guard rail for the debug self-check: no text role under 12pt.
-    static let textSizes: [CGFloat] = [32, 26, 22, 18, 17, 16, 15, 14, 13]
+    static let textSizes: [CGFloat] = [34, 32, 30, 26, 22, 18, 17, 16, 15, 14, 13, 12]
 }
 
 enum Motion {
     static let layout = Animation.spring(response: 0.34, dampingFraction: 0.88, blendDuration: 0.1)
     static let overlay = Animation.spring(response: 0.26, dampingFraction: 0.84)
     static let fade = Animation.easeOut(duration: 0.15)
-    static let tab = Animation.spring(response: 0.22, dampingFraction: 0.9)
 
     /// Returns nil under Reduce Motion so the state change is instant.
     static func enabled(_ animation: Animation, reduce: Bool) -> Animation? {
@@ -232,14 +245,14 @@ struct ChromeIconButton: View {
     }
 }
 
-/// Section label used above every list and panel.
+/// Section label used above every list and panel. ZCode's labels are sentence
+/// case at 12pt semibold, not tracked uppercase.
 struct MicroLabel: View {
     let text: String
 
     var body: some View {
-        Text(text.uppercased())
-            .font(Typeface.micro)
-            .tracking(0.4)
+        Text(text)
+            .font(Typeface.overline)
             .foregroundStyle(Theme.muted)
     }
 }

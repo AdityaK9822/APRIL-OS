@@ -14,11 +14,24 @@ from .learning.proposer import Proposer
 from .learning.target import DeviceTarget, MemoryTarget, WorkflowTarget
 from .llm.ollama import OllamaModel
 from .llm.openai import OpenAIModel
+from .llm.images import OpenAIImages
 from .memory.extract import MemoryExtractor
 from .memory.sqlite import SQLiteMemory
 from .persona.profiles import FileProfiles, resolve
 from .runtime.agent import Runtime
-from .tools import BuiltinSource, McpRegistry, McpSource, SkillLoader, SkillsSource, Toolset
+from .tools import (
+    BuiltinSource,
+    McpRegistry,
+    McpSource,
+    ProcessSubagentRunner,
+    QuestionSource,
+    SkillLoader,
+    SkillsSource,
+    SubagentsSource,
+    Toolset,
+    default_tool_state_path,
+    discover_profiles,
+)
 
 
 def build(
@@ -40,15 +53,32 @@ def build(
     persona = resolve(settings.persona or "april", FileProfiles(profiles_dir))
 
     skills = SkillsSource(SkillLoader(workspace=workspace_path))
+    subagents = SubagentsSource(
+        discover_profiles([("project", workspace_path / ".april" / "subagents")]),
+        ProcessSubagentRunner(workspace_path),
+    )
     mcp = McpSource(McpRegistry())
     if start_mcp:
         mcp.start()
     devices = CompositeDevices([ESP32Devices(), SerialDevices(), LimbRegistry()])
-    tools = Toolset([BuiltinSource(workspace_path, devices), skills, mcp])
-
+    images = (
+        OpenAIImages(settings.api_key, settings.api_base_url, settings.image_model)
+        if settings.image_model
+        else None
+    )
     events = EventBus()
     if audit_dir:
         FileSink(Path(audit_dir) / "april.log").attach(events)
+    tools = Toolset(
+        [
+            BuiltinSource(workspace_path, devices, images=images),
+            skills,
+            subagents,
+            mcp,
+            QuestionSource(events),
+        ],
+        state_path=default_tool_state_path(),
+    )
 
     identity_path = (
         Path(__file__).resolve().parent

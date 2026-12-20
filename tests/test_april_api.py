@@ -1,6 +1,8 @@
 from pathlib import Path
 
 import json
+import threading
+import time
 
 from fastapi.testclient import TestClient
 
@@ -14,7 +16,7 @@ from april.memory import InMemoryMemoryStore, MemoryInput, Turn
 from april.memory.patterns import PatternStore
 from april.persona import Persona
 from april.runtime import Runtime
-from april.tools import BuiltinSource, McpRegistry, Toolset
+from april.tools import BuiltinSource, McpRegistry, QuestionSource, Toolset
 from april.tools.skills import SkillLoader, SkillsSource
 
 
@@ -56,6 +58,12 @@ def test_health_and_chat(tmp_path):
     current = client.get("/api/session/current").json()
     assert current["session_id"] == "default"
     assert len(current["messages"]) == 2
+    # Events belong to the chat that emitted them, and history filters by it.
+    assert all(row["session_id"] == "default" for row in history["events"])
+    mine = client.get("/api/events/history", params={"session_id": "default"}).json()
+    assert mine["count"] == history["count"]
+    other = client.get("/api/events/history", params={"session_id": "other"}).json()
+    assert other["events"] == []
 
 
 def test_sessions_and_retired_routes(tmp_path):
@@ -364,6 +372,28 @@ def test_learning_intake_data_authors_workflow(tmp_path):
     assert len(model.requests) == before
 
 
+def test_tool_toggle(tmp_path):
+    runtime = _runtime(tmp_path)
+    client = TestClient(
+        create_app(
+            runtime,
+            registry=McpRegistry(tmp_path / "mcp.json"),
+            patterns=PatternStore(tmp_path / "patterns.db"),
+        )
+    )
+    rows = client.get("/api/tools").json()["tools"]
+    assert rows and all(row["enabled"] for row in rows)
+    name = rows[0]["name"]
+    patched = client.patch(f"/api/tools/{name}", json={"enabled": False})
+    assert patched.json() == {"name": name, "enabled": False}
+    assert client.get("/api/tools").json()["tools"][0]["enabled"] is False
+    assert name not in {schema.name for schema in runtime.tools.schemas()}
+    assert not runtime.tools.dispatch(name, {}).ok
+    assert client.patch("/api/tools/nope", json={"enabled": False}).status_code == 404
+    client.patch(f"/api/tools/{name}", json={"enabled": True})
+    assert name in {schema.name for schema in runtime.tools.schemas()}
+
+
 def test_skill_transcript(tmp_path):
     root = tmp_path / "skills"
     (root / "demo").mkdir(parents=True)
@@ -382,6 +412,15 @@ def test_skill_transcript(tmp_path):
     assert detail["body"].startswith("# Demo")
     assert detail["text"].startswith("---")
     assert client.get("/api/skills/nope").status_code == 404
+
+    rows = client.get("/api/skills").json()["skills"]
+    assert rows[0]["enabled"] is True
+    toggled = client.patch("/api/skills/demo", json={"enabled": False})
+    assert toggled.json() == {"name": "demo", "enabled": False}
+    assert client.get("/api/skills").json()["skills"][0]["enabled"] is False
+    assert client.patch("/api/skills/nope", json={"enabled": False}).status_code == 404
+    client.patch("/api/skills/demo", json={"enabled": True})
+    assert client.get("/api/skills").json()["skills"][0]["enabled"] is True
 
 
 def test_learning_intake_reflection(tmp_path):
@@ -631,3 +670,73 @@ def test_body_serial_registration(tmp_path):
         reader.join(timeout=1.0)
         os.close(master)
         os.close(slave)
+
+
+def test_code_assist_route(tmp_path):
+    client = _client(tmp_path)
+    response = client.post(
+        "/api/code/assist",
+        json={"instruction": "make it shorter", "path": "a.py", "content": "x = 1\n"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["reply"] == "hello"
+
+    # An empty request never reaches the model.
+    assert client.post("/api/code/assist", json={"instruction": "   "}).status_code == 422
+
+
+def test_question_route(tmp_path):
+    bus = EventBus()
+    questions = QuestionSource(bus, timeout=5)
+    runtime = Runtime(
+        FakeModel([ChatReply(text="hello")]),
+        "test",
+        InMemoryMemoryStore(),
+        Persona(
+            name="test",
+            system_text="You are a test.",
+            guardrails="",
+            temperature=0.2,
+            source="test",
+        ),
+        Toolset([BuiltinSource(workspace=tmp_path), questions]),
+        bus,
+        FakeDevices(),
+    )
+    client = TestClient(
+        create_app(runtime, registry=McpRegistry(tmp_path / "mcp.json"))
+    )
+
+    seen: dict = {}
+    bus.subscribe("question.request", lambda event: seen.update(event.payload))
+    reply: dict = {}
+    asker = threading.Thread(
+        target=lambda: reply.update(
+            result=questions.dispatch("question", {"question": "pick"})
+        )
+    )
+    asker.start()
+    deadline = time.time() + 2
+    while not seen and time.time() < deadline:
+        time.sleep(0.01)
+    assert seen.get("id"), "question.request never fired"
+    assert client.get("/api/question").json()["questions"][0]["id"] == seen["id"]
+    assert (
+        client.post(f"/api/question/{seen['id']}", json={"answer": "a"}).status_code
+        == 200
+    )
+    asker.join(timeout=2)
+    assert reply["result"].ok and reply["result"].content == "a"
+    assert client.post("/api/question/unknown", json={"answer": "x"}).status_code == 404
+    assert client.get("/api/question").json()["questions"] == []
+
+
+def test_browser_viewer_routes(tmp_path):
+    client = _client(tmp_path)
+    status = client.get("/api/browser/status").json()
+    assert status["open"] is False
+    assert client.get("/api/browser/frame").status_code in (204, 409)
+    # A bad scheme is refused before Chromium is ever launched.
+    bad = client.post("/api/browser/navigate", json={"url": "file:///etc/passwd"})
+    assert bad.status_code in (422, 409)
+

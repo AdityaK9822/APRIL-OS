@@ -10,19 +10,23 @@ struct ComposerView: View {
     @State private var modelStatus: String?
     @State private var loadingModel: String? = nil
 
+    /// The action strip's fixed height: 36pt controls + 7 top + 11 bottom.
+    private static let actionStripHeight: CGFloat = 54
+
     private var showSuggestions: Bool {
         app.draft.hasPrefix("/") && !app.draft.contains(" ")
     }
 
     private var suggestions: [(String, String)] {
         let all = [
-            ("/body", "Open Body"),
+            ("/dashboard", "Open Dashboard"),
             ("/learning", "Open Learning"),
-            ("/workflows", "Open Workflows"),
-            ("/mcp", "Open Tools & MCP"),
+            ("/workflows", "Learn from data"),
+            ("/mcp", "Open MCP servers"),
             ("/memory", "Open Memory & Persona"),
+            ("/settings", "Open Settings"),
             ("/code", "Open Code"),
-            ("/new", "New session"),
+            ("/new", "New task"),
             ("/help", "List local commands")
         ]
         return all.filter { $0.0.hasPrefix(app.draft) }
@@ -46,21 +50,21 @@ struct ComposerView: View {
             }
 
             VStack(spacing: 0) {
+                composerWorkspaceRow
+                Separator()
                 HStack(alignment: .top, spacing: 6) {
                     ZStack(alignment: .topLeading) {
                         if app.draft.isEmpty {
-                            Text("Command APRIL across code, workflows, or networked devices…")
+                            Text("Ask anything…")
                                 .font(Typeface.prompt)
                                 .foregroundStyle(Theme.muted)
                                 .padding(.top, 12)
-                                .padding(.leading, 2)
                                 .allowsHitTesting(false)
                         .accessibilityHidden(true)
                         }
                         NativePromptTextView(
                             text: Binding(get: { app.draft }, set: { app.draft = $0 }),
                             height: $height,
-                            placeholder: "Command APRIL…",
                             onSend: { app.submit() },
                             onQueue: { app.submit() },
                             onEscape: { app.queuedPrompt = nil }
@@ -72,25 +76,53 @@ struct ComposerView: View {
                     .padding(.trailing, 12)
                     .padding(.top, 6)
                 }
-
-                actionStrip
+                .padding(.bottom, Self.actionStripHeight)
             }
+            // The strip is drawn after the card, so its controls sit above the
+            // border. The card reserves its height.
             .cardSurface(radius: Radius.lg)
             .borderGlow(radius: Radius.lg, active: app.messages.isEmpty)
-
-            HStack(spacing: 8) {
-                WorkspaceMenu(height: 28)
-                Spacer(minLength: 8)
-                Text("Local runtime · device actuation is not wired.")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.muted)
-                    .lineLimit(1)
+            .overlay(alignment: .bottom) {
+                actionStrip
             }
-            .padding(.horizontal, 2)
         }
         .frame(maxWidth: 740)
         .animation(Motion.enabled(Motion.fade, reduce: reduceMotion), value: app.queuedPrompt)
         .animation(Motion.enabled(Motion.fade, reduce: reduceMotion), value: app.attachments.count)
+    }
+
+    /// ZCode's project row: a plain folder + workspace name inside the composer,
+    /// above the prompt and one hairline.
+    private var composerWorkspaceRow: some View {
+        Menu {
+            WorkspaceCommands()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "folder")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                Text(app.workspaceLabel.isEmpty ? "Select workspace" : app.workspaceLabel)
+                    .font(Typeface.micro)
+                    .foregroundStyle(Theme.bodyText)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Theme.muted)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 34)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .focusRing()
+        .accessibilityLabel("Workspace")
+        .help(
+            app.workspaceLabel.isEmpty
+                ? "Choose a workspace folder"
+                : "Workspace: \(app.workspaceLabel)"
+        )
     }
 
     private func queuedBanner(_ text: String) -> some View {
@@ -161,6 +193,7 @@ struct ComposerView: View {
                     .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.5))
                 }
             }
+            .purpleScrollBar(axis: .horizontal)
         }
         .scrollIndicators(.hidden)
     }
@@ -170,7 +203,7 @@ struct ComposerView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 1) {
                 if suggestions.isEmpty {
-                    Text("No local command matches. The prompt will be sent normally.")
+                    Text("No match")
                         .font(Typeface.micro)
                         .foregroundStyle(Theme.muted)
                         .padding(9)
@@ -198,6 +231,7 @@ struct ComposerView: View {
                 }
             }
             .padding(.vertical, 3)
+            .purpleScrollBar()
         }
         .frame(maxHeight: 190)
         .scrollIndicators(.hidden)
@@ -225,12 +259,9 @@ struct ComposerView: View {
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Theme.bodyText)
+                    .foregroundStyle(Theme.muted)
                     .frame(width: 32, height: 32)
-                    .background(
-                        RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                            .fill(Theme.pill)
-                    )
+                    .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -240,16 +271,18 @@ struct ComposerView: View {
             .focusRing()
 
             Button { modelPickerOpen.toggle() } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Image(systemName: "cpu")
                         .font(.system(size: 13))
                     Text("Models")
                         .font(Typeface.micro)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
                 }
                 .foregroundStyle(Theme.muted)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 6)
                 .frame(height: 32)
-                .background(Capsule().fill(Theme.pill))
+                .contentShape(Rectangle())
             }
             .buttonStyle(TactileButtonStyle())
             .focusRing()
@@ -310,8 +343,10 @@ struct ComposerView: View {
                                     .help(m)
                                 }
                             }
+                            .purpleScrollBar()
                         }
                         .frame(maxHeight: 160)
+                        .scrollIndicators(.hidden)
                     }
                     if let s = modelStatus { Text(s).font(Typeface.micro).foregroundStyle(Theme.muted) }
                     Button("Refresh") {
@@ -326,32 +361,24 @@ struct ComposerView: View {
             // Only offered when the model actually has more than one level.
             if app.intelligenceModes.count > 1 {
                 Button { intelligenceOpen.toggle() } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: "brain.head.profile")
                             .font(.system(size: 13))
                         Text(app.thinkLevel == "default" ? "Intelligence" : "Intelligence: \(app.thinkLevel)")
                             .font(Typeface.micro)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
                     }
                     .foregroundStyle(app.thinkLevel == "default" ? Theme.muted : Theme.accent)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 6)
                     .frame(height: 32)
-                    .background(Capsule().fill(Theme.pill))
-                    .overlay(
-                        Capsule().strokeBorder(
-                            app.thinkLevel == "default" ? .clear : Theme.accent.opacity(0.55),
-                            lineWidth: 1
-                        )
-                    )
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(TactileButtonStyle())
                 .focusRing()
                 .popover(isPresented: $intelligenceOpen) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Intelligence").font(Typeface.uiMedium).foregroundStyle(Theme.ink)
-                        Text("Levels \(app.llm.model.isEmpty ? "this model" : app.llm.model) accepts")
-                            .font(Typeface.micro)
-                            .foregroundStyle(Theme.muted)
-                            .lineLimit(1)
                         ForEach(app.intelligenceModes, id: \.self) { level in
                             Button {
                                 app.thinkLevel = level
@@ -401,15 +428,15 @@ struct ComposerView: View {
             }
         } label: {
             ZStack {
-                RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                Circle()
                     .fill(buttonFill)
                 Image(systemName: buttonIcon)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(buttonForeground)
                     .contentTransition(.opacity)
             }
-            .frame(width: 36, height: 36)
-            .opacity(isDisabled ? 0.5 : 1)
+            .frame(width: 32, height: 32)
+            .opacity(isDisabled ? 0.4 : 1)
         }
         .buttonStyle(TactileButtonStyle())
         .disabled(isDisabled)
@@ -427,12 +454,9 @@ struct ComposerView: View {
 
     private var buttonFill: AnyShapeStyle {
         if app.isStreaming && !hasDraft {
-            return AnyShapeStyle(Theme.accent.opacity(0.14))
+            return AnyShapeStyle(Theme.hover)
         }
-        if app.isStreaming {
-            return AnyShapeStyle(Theme.accent)
-        }
-        return AnyShapeStyle(Theme.accent)
+        return AnyShapeStyle(Theme.primaryAction)
     }
 
     private var buttonIcon: String {
@@ -444,9 +468,9 @@ struct ComposerView: View {
 
     private var buttonForeground: Color {
         if app.isStreaming && !hasDraft {
-            return Theme.accent
+            return Theme.ink
         }
-        return Theme.onAccent
+        return Theme.onPrimaryAction
     }
 
     private var buttonHelp: String {
